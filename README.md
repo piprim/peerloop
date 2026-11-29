@@ -26,6 +26,16 @@ npm install && npm run build && npm link
 
 Or skip all of that and run `node /path/to/peerloop/bin/peerloop.mjs`: a clone needs no build and has no runtime dependencies.
 
+### Inside ai-sandbox
+
+peerloop runs inside an [ai-sandbox](https://github.com/pivaldi/ai-sandbox) jail straight from a clone, with no install. From the project directory:
+
+```sh
+ai-bwrap node /path/to/peerloop/bin/peerloop.mjs run spec.md
+```
+
+Run peerloop inside the jail, not `ai-bwrap` from within peerloop: the `claude` and Critic processes it starts inherit the jail. The jail must provide `node`, `claude` and the Critic CLI; if it has `agy` but no `gemini`, set `{ "critic": { "backend": "agy" } }` in the project's `.peerloop.json`.
+
 ### With Nix
 
 ```sh
