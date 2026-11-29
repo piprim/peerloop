@@ -216,7 +216,7 @@ test("critic code pipes the snapshot with the tracked diff to gemini on stdin", 
   assert.match(stdin, /^\+TRACKED-EDIT$/m);
 });
 
-test("critic with critic.backend agy runs agy in plan mode, with the snapshot on stdin", async () => {
+test("critic with critic.backend agy runs agy in plan mode, naming the snapshot file and sending no stdin", async () => {
   const repo = await repoWithSpec();
   await writeFile(join(repo, "spec-plan.md"), "plan\n");
   await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { backend: "agy", model: "m" } }));
@@ -225,8 +225,11 @@ test("critic with critic.backend agy runs agy in plan mode, with the snapshot on
   await stubBin(pathDir, "agy", `printf '%s\\n' "$@" > '${pathDir}/agy.argv'; cat > '${pathDir}/agy.stdin'; ${APPROVE}`);
   const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
   assert.equal(r.code, 0, r.stderr);
-  assert.match(await readFile(join(pathDir, "agy.argv"), "utf8"), /^--mode\nplan\n--model\nm\n-p\n/);
-  assert.match(await readFile(join(pathDir, "agy.stdin"), "utf8"), /^\+TRACKED-EDIT$/m);
+  const argv = await readFile(join(pathDir, "agy.argv"), "utf8");
+  assert.match(argv, /^--mode\nplan\n--model\nm\n-p\n/);
+  assert.match(argv, /\.peerloop\/context\/code-snapshot\.md/);
+  assert.equal(await readFile(join(pathDir, "agy.stdin"), "utf8"), "");
+  assert.match(await readFile(join(repo, ".peerloop/context/code-snapshot.md"), "utf8"), /^\+TRACKED-EDIT$/m);
 });
 
 // A repo on a feature branch with one commit since `base`, and a gemini stub that records its stdin.

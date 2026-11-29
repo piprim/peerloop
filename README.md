@@ -54,7 +54,7 @@ The repository is its own single-plugin marketplace. In Claude Code:
 /plugin install peerloop@peerloop
 ```
 
-This route has not been exercised end to end yet.
+This was exercised once with a local clone as the marketplace (`/plugin marketplace add <path-to-clone>`, then `/reload-plugins`), not yet with the GitHub URL.
 
 To try it from a clone instead:
 
@@ -113,7 +113,7 @@ JSON, later layers winning: `~/.config/peerloop/config.json`, `.peerloop.json` i
 | `builder.timeoutSeconds` | `3600` | `PEERLOOP_BUILDER_TIMEOUT_SECONDS` | Limit for one Builder step, at most `2147483` |
 | `builder.extraAllowedTools` | `[]` | | Added to the Builder's `--allowedTools`, e.g. `["Bash(make test:*)"]` |
 | `critic.model` | `""` (CLI default) | `PEERLOOP_CRITIC_MODEL` | String, passed to `gemini -m` (or `agy --model`) |
-| `critic.backend` | `"auto"` | `PEERLOOP_CRITIC_BACKEND` | `agy` runs the Critic with the Antigravity CLI (`agy --mode plan [--model <m>] -p <prompt>`) instead of `gemini`. Not yet verified against a running `agy` |
+| `critic.backend` | `"auto"` | `PEERLOOP_CRITIC_BACKEND` | `agy` runs the Critic with the Antigravity CLI (`agy --mode plan [--model <m>] -p <prompt>`) instead of `gemini` |
 | `critic.maxSnapshotFileBytes` | `65536` | | Bytes of each untracked file embedded in the code snapshot (all untracked files together are capped at 1 MiB, see Limits) |
 
 Numeric values from environment variables and flags must be plain decimal digits: `1e3`, `0x10` or ` 5 ` exit `2`.
@@ -136,7 +136,7 @@ The Critic runs in Gemini's plan mode, and is told not to leave it, run shell co
 
 ## Limits
 
-- The `agy` Critic is built from `agy --help` alone. Two things are unconfirmed: that its plan mode keeps it from editing files (the working-tree guard still fails the run if it does), and that it reads the code snapshot from stdin. Check both with one `peerloop critic code` run before relying on it.
+- The `agy` Critic was checked in one live run (spec, plan and code gates). Its plan mode left the working tree alone; that is one observation, not a guarantee, and the working-tree guard still fails the run if it edits. `agy -p` ignores stdin, so the code snapshot is not piped to it: it has to read the snapshot file named in the prompt (`.peerloop/context/code-snapshot.md`), which is git-ignored.
 - Code snapshot: each untracked file embeds at most `critic.maxSnapshotFileBytes`, and all untracked files together at most 1 MiB. Past that cap, files are listed with size and sha256 only, after one notice; the tracked diff is never capped. Whether an untracked file is executable is part of its listing, so `chmod +x` counts as a change.
 - To fingerprint an untracked nested git repository, peerloop runs `git status` and `git diff` inside it, so that repository's own git configuration applies.
 - A vendor CLI that writes more than 10 MiB to stdout is killed, and the call fails with exit `1`.

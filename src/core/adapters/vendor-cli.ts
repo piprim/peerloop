@@ -26,7 +26,8 @@ export function geminiArgs(prompt: string, model: string): string[] {
   return ["--approval-mode=plan", "--skip-trust", ...(model ? ["-m", model] : []), "-p", prompt];
 }
 
-// ponytail: flags are from `agy --help` only; no real run has confirmed that plan mode is read-only or that print mode reads stdin.
+// Checked in one live run: plan mode left the tree alone, and print mode ignores stdin, so agy gets
+// no stdin and relies on the prompt naming the snapshot file.
 export function agyArgs(prompt: string, model: string): string[] {
   assertPromptSize(prompt);
   return ["--mode", "plan", ...(model ? ["--model", model] : []), "-p", prompt];
@@ -115,7 +116,7 @@ export function createVendorAdapters(config: Config): { builder: BuilderAdapter;
       async review({ prompt, cwd, signal, stdin }) {
         const agy = config.critic.backend === "agy";
         const args = (agy ? agyArgs : geminiArgs)(prompt, config.critic.model);
-        return runCli(agy ? "agy" : "gemini", args, { cwd, signal, stdin, timeoutMs: config.timeoutSeconds * 1000 });
+        return runCli(agy ? "agy" : "gemini", args, { cwd, signal, stdin: agy ? undefined : stdin, timeoutMs: config.timeoutSeconds * 1000 });
       },
     },
   };
