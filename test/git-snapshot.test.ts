@@ -9,6 +9,7 @@ import { DEFAULT_CONFIG } from "../src/core/config.ts";
 import {
   assertGitRepo,
   buildSnapshot,
+  SNAPSHOT_UNTRACKED_CAP_BYTES,
   ensureLocalExclude,
   git,
   headSha,
@@ -300,4 +301,73 @@ test("assertGitRepo rejects with exit 2 in a repo with no commits", async (t) =>
   const dir = await plainDir(t);
   await git(dir, ["init"]);
   await assert.rejects(assertGitRepo(dir), exits2);
+});
+
+test("an untracked nested git repository is listed with its fingerprint, and edits inside it change the outer fingerprint", async (t) => {
+  const repo = await repoFor(t);
+  const inner = join(repo, "inner");
+  await mkdir(inner);
+  await git(inner, ["init"]);
+  await git(inner, ["config", "user.name", "Test"]);
+  await git(inner, ["config", "user.email", "test@example.invalid"]);
+  await git(inner, ["config", "commit.gpgsign", "false"]);
+  await put(inner, "a.txt", "a\n");
+  await git(inner, ["add", "a.txt"]);
+  await git(inner, ["commit", "-m", "inner"]);
+  const innerFingerprint = await fingerprint(inner);
+  assert.match(await snapshot(repo), new RegExp(`## Untracked: inner/\\n\\nnested git repository, fingerprint ${innerFingerprint}\\n`));
+  const before = await fingerprint(repo);
+  await put(inner, "a.txt", "edited\n");
+  assert.notEqual(await fingerprint(repo), before);
+});
+
+test("an untracked nested git repository without commits is listed as unreadable", async (t) => {
+  const repo = await repoFor(t);
+  const inner = join(repo, "inner");
+  await mkdir(inner);
+  await git(inner, ["init"]);
+  await put(inner, "a.txt", "a\n");
+  assert.match(await snapshot(repo), /## Untracked: inner\/\n\nunreadable: /);
+});
+
+test("making an untracked file executable changes the snapshot", async (t) => {
+  const repo = await repoFor(t);
+  await put(repo, "run.sh", "echo hi\n");
+  const before = await snapshot(repo);
+  assert.match(before, /^## Untracked: run\.sh$/m);
+  await chmod(join(repo, "run.sh"), 0o755);
+  const after = await snapshot(repo);
+  assert.match(after, /^## Untracked: run\.sh \(executable\)$/m);
+  assert.notEqual(after, before);
+});
+
+test("untracked content embedded in one snapshot is capped at 1 MiB, with one notice", async (t) => {
+  const repo = await repoFor(t);
+  // 20 files of 64 KiB: the first 16 fill the cap exactly, the last 4 are listed only.
+  for (let i = 0; i < 20; i++) await put(repo, `f${String(i).padStart(2, "0")}.txt`, String(i % 10).repeat(max));
+  const out = await snapshot(repo);
+  assert.equal(SNAPSHOT_UNTRACKED_CAP_BYTES, 1024 * 1024);
+  assert.ok(out.length < SNAPSHOT_UNTRACKED_CAP_BYTES + 20_000, String(out.length));
+  assert.equal(out.match(/^## Snapshot cap reached$/gm)?.length, 1);
+  const sha = createHash("sha256").update("9".repeat(max)).digest("hex");
+  assert.match(out, new RegExp(`## Untracked: f19\\.txt\\n\\n.*${max} bytes, sha256 ${sha}`));
+  assert.ok(out.includes("5".repeat(max)), "files before the cap are embedded whole");
+});
+
+test("editing an untracked file listed past the snapshot cap changes the fingerprint", async (t) => {
+  const repo = await repoFor(t);
+  for (let i = 0; i < 17; i++) await put(repo, `f${String(i).padStart(2, "0")}.txt`, "a".repeat(max));
+  const before = await fingerprint(repo);
+  await put(repo, "f16.txt", `${"a".repeat(max - 1)}b`);
+  assert.notEqual(await fingerprint(repo), before);
+});
+
+test("the tracked diff is never capped", async (t) => {
+  const repo = await repoFor(t);
+  const big = "x".repeat(SNAPSHOT_UNTRACKED_CAP_BYTES + 10) + "END-OF-TRACKED\n";
+  await put(repo, "README.md", big);
+  await put(repo, "u.txt", "untracked\n");
+  const out = await snapshot(repo);
+  assert.ok(out.includes("END-OF-TRACKED"));
+  assert.ok(out.includes("untracked\n"));
 });

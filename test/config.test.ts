@@ -154,3 +154,48 @@ for (const [key, value] of rejectedPaths) {
 test("a nested relative work dir is accepted", (t) => {
   assert.equal(loadConfig(setup(t, { project: { paths: { workDir: "tmp/peerloop" } } })).paths.workDir, "tmp/peerloop");
 });
+
+for (const value of ["1e3", "0x10", " 5 ", "+5"]) {
+  test(`a numeric flag that is not plain decimal digits exits 2: ${JSON.stringify(value)}`, (t) => {
+    assert.throws(() => loadConfig({ ...setup(t), flags: { maxRounds: value } }), exits2(/maxRounds/));
+  });
+  test(`a numeric env variable that is not plain decimal digits exits 2: ${JSON.stringify(value)}`, (t) => {
+    assert.throws(() => loadConfig({ ...setup(t), env: { PEERLOOP_TIMEOUT_SECONDS: value } }), exits2(/timeoutSeconds/));
+  });
+}
+
+const badKeyValues: [unknown, RegExp][] = [
+  [{ manageGitExclude: "no" }, /manageGitExclude/],
+  [{ builder: { model: 1 } }, /builder\.model/],
+  [{ critic: { model: null } }, /critic\.model/],
+  [{ builder: { provider: 1 } }, /builder\.provider/],
+  [{ critic: { provider: false } }, /critic\.provider/],
+  [{ builder: { backend: "foo" } }, /builder\.backend/],
+  [{ critic: { backend: 1 } }, /critic\.backend/],
+  [{ timeoutSeconds: 2147484 }, /timeoutSeconds/],
+  [{ builder: { timeoutSeconds: 2147484 } }, /builder\.timeoutSeconds/],
+];
+for (const [project, key] of badKeyValues) {
+  test(`invalid values in a config file exit 2: ${JSON.stringify(project)}`, (t) => {
+    assert.throws(() => loadConfig(setup(t, { project })), exits2(key));
+  });
+}
+
+test("the largest timer-safe timeouts are accepted", (t) => {
+  const config = loadConfig(setup(t, { project: { timeoutSeconds: 2147483, builder: { timeoutSeconds: 2147483 } } }));
+  assert.equal(config.timeoutSeconds, 2147483);
+  assert.equal(config.builder.timeoutSeconds, 2147483);
+});
+
+test("only critic.backend accepts agy", (t) => {
+  assert.equal(loadConfig(setup(t, { project: { critic: { backend: "agy" } } })).critic.backend, "agy");
+  assert.equal(loadConfig({ ...setup(t), env: { PEERLOOP_CRITIC_BACKEND: "agy" } }).critic.backend, "agy");
+  assert.throws(() => loadConfig(setup(t, { project: { builder: { backend: "agy" } } })), exits2(/builder\.backend/));
+  assert.throws(() => loadConfig(setup(t, { project: { backend: "agy" } })), exits2(/backend/));
+});
+
+test("per-role backends accept auto, vendor-cli and pi", (t) => {
+  const config = loadConfig(setup(t, { project: { builder: { backend: "pi" }, critic: { backend: "vendor-cli" } } }));
+  assert.equal(config.builder.backend, "pi");
+  assert.equal(config.critic.backend, "vendor-cli");
+});

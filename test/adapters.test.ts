@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { onPath, requireVendorClis } from "../src/core/adapters/detect.ts";
-import { ALLOWED_TOOLS, DISALLOWED_TOOLS, claudeArgs, geminiArgs, runCli } from "../src/core/adapters/vendor-cli.ts";
+import { ALLOWED_TOOLS, DISALLOWED_TOOLS, MAX_STDOUT_BYTES, agyArgs, claudeArgs, geminiArgs, runCli } from "../src/core/adapters/vendor-cli.ts";
 import { DEFAULT_CONFIG } from "../src/core/config.ts";
 import { PeerloopError } from "../src/core/types.ts";
 
@@ -35,6 +35,11 @@ test("gemini argv without a model", () => {
 
 test("gemini argv with a model", () => {
   assert.deepEqual(geminiArgs("P", "pro"), ["--approval-mode=plan", "--skip-trust", "-m", "pro", "-p", "P"]);
+});
+
+test("agy argv without and with a model", () => {
+  assert.deepEqual(agyArgs("P", ""), ["--mode", "plan", "-p", "P"]);
+  assert.deepEqual(agyArgs("P", "m"), ["--mode", "plan", "--model", "m", "-p", "P"]);
 });
 
 test("claude argv", () => {
@@ -128,13 +133,21 @@ test("runCli times out when a grandchild holds the pipes open", { timeout: 2000 
   await assert.rejects(runCli(node, orphan, { cwd: tmpdir(), timeoutMs: 500 }), fails(1, /timed out/));
 });
 
-test("runCli SIGKILLs a child that ignores SIGTERM", { timeout: 8000 }, async () => {
+test("runCli SIGKILLs a child that ignores SIGTERM", { timeout: 10000 }, async () => {
   const pidFile = join(await mkdtemp(join(tmpdir(), "peerloop-pid-")), "pid");
-  // The pid is written after the trap is installed, so reading it proves SIGTERM was being ignored.
+  // The pid is written after the trap is installed, so seeing it proves SIGTERM is being ignored.
   const script = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 10000)`;
-  // 500 ms, not 50: the child must be up and trapping before the timeout fires.
-  await assert.rejects(runCli(node, ["-e", script], { cwd: tmpdir(), timeoutMs: 500 }), fails(1, /timed out/));
-  const pid = Number(await readFile(pidFile, "utf8"));
+  const ac = new AbortController();
+  const running = runCli(node, ["-e", script], { cwd: tmpdir(), timeoutMs: 9000, signal: ac.signal });
+  let pidText = "";
+  for (const end = Date.now() + 5000; !pidText && Date.now() < end; ) {
+    pidText = await readFile(pidFile, "utf8").catch(() => "");
+    if (!pidText) await sleep(20);
+  }
+  assert.ok(pidText, "child wrote its pid file");
+  ac.abort();
+  await assert.rejects(running, fails(130, /interrupted/));
+  const pid = Number(pidText);
   const alive = () => {
     try {
       return process.kill(pid, 0);
@@ -147,6 +160,17 @@ test("runCli SIGKILLs a child that ignores SIGTERM", { timeout: 8000 }, async ()
   const survived = alive();
   if (survived) process.kill(pid, "SIGKILL");
   assert.equal(survived, false);
+});
+
+test("runCli kills a child whose stdout passes the limit and rejects with exit code 1", { timeout: 5000 }, async () => {
+  assert.equal(MAX_STDOUT_BYTES, 10 * 1024 * 1024);
+  const script = `const chunk = 'x'.repeat(1024 * 1024); for (let i = 0; i < 11; i++) process.stdout.write(chunk); setTimeout(() => {}, 10000)`;
+  await assert.rejects(runCli(node, ["-e", script], opts), fails(1, new RegExp(`${MAX_STDOUT_BYTES} bytes`)));
+});
+
+test("runCli reports a missing working directory with exit code 2", async () => {
+  const cwd = join(tmpdir(), "peerloop-definitely-missing-dir");
+  await assert.rejects(runCli(node, ["-e", ""], { ...opts, cwd }), fails(2, new RegExp(`working directory does not exist: ${cwd}`)));
 });
 
 test("runCli does not hang on stdin", async () => {
@@ -191,4 +215,26 @@ test("requireVendorClis rejects the pi backend", async () => {
 test("requireVendorClis only checks what is needed", async () => {
   const env = { PATH: await binDir("gemini") };
   assert.doesNotThrow(() => requireVendorClis(DEFAULT_CONFIG, ["gemini"], env));
+});
+
+test("requireVendorClis rejects builder.backend pi when claude is needed", async () => {
+  const env = { PATH: await binDir("claude", "gemini") };
+  const config = { ...DEFAULT_CONFIG, builder: { ...DEFAULT_CONFIG.builder, backend: "pi" } };
+  assert.throws(() => requireVendorClis(config, ["claude", "gemini"], env), fails(2, /not available yet/));
+  assert.doesNotThrow(() => requireVendorClis(config, ["gemini"], env));
+});
+
+test("requireVendorClis rejects critic.backend pi when gemini is needed", async () => {
+  const env = { PATH: await binDir("claude", "gemini") };
+  const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend: "pi" } };
+  assert.throws(() => requireVendorClis(config, ["gemini"], env), fails(2, /not available yet/));
+  assert.doesNotThrow(() => requireVendorClis(config, ["claude"], env));
+});
+
+test("requireVendorClis wants agy instead of gemini when critic.backend is agy", async () => {
+  const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend: "agy" } };
+  const withAgy = { PATH: await binDir("agy") };
+  const withGemini = { PATH: await binDir("gemini") };
+  assert.doesNotThrow(() => requireVendorClis(config, ["gemini"], withAgy));
+  assert.throws(() => requireVendorClis(config, ["claude", "gemini"], withGemini), fails(2, /claude, agy/));
 });

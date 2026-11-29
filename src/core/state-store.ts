@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { PHASES, PeerloopError } from "./types.ts";
 import type { Config, State, Status } from "./types.ts";
@@ -21,6 +21,8 @@ export async function readState(cwd: string, config: Config): Promise<State | nu
   if (!PHASES.includes(state.phase!)) throw invalid("unknown phase");
   if (!STATUSES.includes(state.status!)) throw invalid("unknown status");
   if (!Number.isInteger(state.round)) throw invalid("round must be an integer");
+  if (state.lastReviewPath !== undefined && typeof state.lastReviewPath !== "string") throw invalid("lastReviewPath must be a string");
+  if (state.pid !== undefined && !(Number.isInteger(state.pid) && state.pid > 0)) throw invalid("pid must be a positive integer");
   return state as State;
 }
 
@@ -29,5 +31,10 @@ export async function writeState(cwd: string, config: Config, state: State): Pro
   const path = statePath(cwd, config);
   await mkdir(resolve(cwd, config.paths.workDir), { recursive: true });
   await writeFile(`${path}.tmp`, JSON.stringify(state, null, 2) + "\n");
-  await rename(`${path}.tmp`, path);
+  try {
+    await rename(`${path}.tmp`, path);
+  } catch (e) {
+    await rm(`${path}.tmp`, { force: true });
+    throw e;
+  }
 }

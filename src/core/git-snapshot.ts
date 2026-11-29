@@ -45,33 +45,60 @@ async function fileSha256(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function describeUntracked(cwd: string, path: string, maxBytes: number): Promise<string> {
-  const title = `Untracked: ${path}`;
+// Total untracked content embedded in one snapshot, so a tree full of new files cannot make it
+// unbounded. Files past it are listed with size and sha256 only. The tracked diff is never capped.
+export const SNAPSHOT_UNTRACKED_CAP_BYTES = 1024 * 1024;
+
+interface Budget {
+  left: number; // untracked bytes that may still be embedded
+  noticed: boolean; // the cap notice has been emitted
+}
+
+async function describeUntracked(cwd: string, path: string, config: Config, budget: Budget): Promise<string> {
   const absolute = resolve(cwd, path);
   // lstat: never follow a symlink, and never block on a FIFO or socket.
   const stats = await lstat(absolute);
+  const title = `Untracked: ${path}${stats.isFile() && stats.mode & 0o111 ? " (executable)" : ""}`;
   // JSON.stringify: a link target may contain newlines.
   if (stats.isSymbolicLink()) {
     return `## ${title}\n\nnot a regular file: symlink to ${JSON.stringify(await readlink(absolute))}\n`;
   }
+  // git lists an untracked nested repository as `dir/`; its own fingerprint stands in for its content.
+  if (stats.isDirectory() && (await lstat(join(absolute, ".git")).then(() => true, () => false))) {
+    try {
+      return `## ${title}\n\nnested git repository, fingerprint ${await treeFingerprint(absolute, config)}\n`;
+    } catch (e) {
+      return `## ${title}\n\nunreadable: ${JSON.stringify((e as Error).message.trim())}\n`;
+    }
+  }
   if (!stats.isFile()) return `## ${title}\n\nnot a regular file\n`;
+  if (budget.left === 0) {
+    const notice = budget.noticed
+      ? ""
+      : `## Snapshot cap reached\n\nUntracked content is capped at ${SNAPSHOT_UNTRACKED_CAP_BYTES} bytes per snapshot; the remaining untracked files are listed with size and sha256 only.\n\n`;
+    budget.noticed = true;
+    return `${notice}## ${title}\n\n[not embedded, snapshot cap reached: ${stats.size} bytes, sha256 ${await fileSha256(absolute)}: read ${path} directly]\n`;
+  }
+  const maxBytes = Math.min(config.critic.maxSnapshotFileBytes, budget.left);
   // `end` is inclusive, so this reads one byte past the cap to detect truncation.
   const stream = createReadStream(absolute, { end: Math.max(maxBytes, BINARY_PROBE_BYTES) });
   const data = Buffer.concat(await stream.toArray());
   if (data.subarray(0, BINARY_PROBE_BYTES).includes(0)) {
     return `## ${title}\n\nbinary file, not embedded: ${stats.size} bytes, sha256 ${await fileSha256(absolute)}\n`;
   }
+  const embedded = data.subarray(0, maxBytes);
+  budget.left -= embedded.length;
   const note =
     data.length > maxBytes
       ? `\n[truncated at ${maxBytes} of ${stats.size} bytes, sha256 ${await fileSha256(absolute)}: read ${path} directly for the rest]\n`
       : "";
-  return block(title, data.subarray(0, maxBytes).toString("utf8"), note);
+  return block(title, embedded.toString("utf8"), note);
 }
 
 // One bad entry (no permission, vanished since listing) must not fail the whole snapshot.
-async function untrackedSection(cwd: string, path: string, maxBytes: number): Promise<string> {
+async function untrackedSection(cwd: string, path: string, config: Config, budget: Budget): Promise<string> {
   try {
-    return await describeUntracked(cwd, path, maxBytes);
+    return await describeUntracked(cwd, path, config, budget);
   } catch (e) {
     const { code } = e as NodeJS.ErrnoException;
     if (!code) throw e;
@@ -95,8 +122,9 @@ export async function buildSnapshot(cwd: string, config: Config): Promise<string
     block("Status", status),
     block("Diff against HEAD", diff),
   ];
+  const budget: Budget = { left: SNAPSHOT_UNTRACKED_CAP_BYTES, noticed: false };
   for (const path of untracked.split("\0").filter(Boolean)) {
-    sections.push(await untrackedSection(cwd, path, config.critic.maxSnapshotFileBytes));
+    sections.push(await untrackedSection(cwd, path, config, budget));
   }
   return sections.join("\n");
 }

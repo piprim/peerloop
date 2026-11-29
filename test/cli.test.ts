@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access, chmod, constants, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import type { ChildProcess } from "node:child_process";
+import { access, chmod, constants, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { main } from "../src/cli/main.ts";
 import { git } from "../src/core/git-snapshot.ts";
 import { makeRepo } from "./helpers.ts";
 
@@ -15,6 +17,12 @@ const CRITIC_BIN = fileURLToPath(new URL("../bin/peerloop-critic.mjs", import.me
 const APPROVE = "printf 'ok\\nVERDICT: APPROVED\\n'";
 const REJECT = "printf 'no\\nVERDICT: CHANGES_REQUIRED\\n'";
 const CLAUDE = `[ -f spec-plan.md ] || echo plan > spec-plan.md; echo "feat: x" > COMMIT_MSG`;
+
+// Every temp directory (repos, stub dirs) is removed once the file's tests are done.
+const temps: string[] = [];
+after(() => Promise.all(temps.map((dir) => rm(dir, { recursive: true, force: true }))));
+const track = (dir: string) => (temps.push(dir), dir);
+const tempDir = async (prefix: string) => track(await mkdtemp(join(tmpdir(), prefix)));
 
 // The first executable of that name on the real PATH (no /usr/bin or /bin on NixOS).
 async function which(bin: string): Promise<string> {
@@ -32,7 +40,7 @@ async function stubBin(dir: string, name: string, script: string): Promise<void>
 
 // A directory holding stubs for both vendor CLIs, so a real `claude` or `gemini` later on PATH is never reached.
 async function stubs(gemini = APPROVE, claude = CLAUDE): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-bin-"));
+  const dir = await tempDir("peerloop-bin-");
   await stubBin(dir, "claude", claude);
   await stubBin(dir, "gemini", gemini);
   return dir;
@@ -44,7 +52,10 @@ interface Result {
   stderr: string;
 }
 
-function cli(args: string[], o: { cwd: string; pathDir: string; hermetic?: boolean; bin?: string }): Promise<Result> {
+function cli(
+  args: string[],
+  o: { cwd: string; pathDir: string; hermetic?: boolean; bin?: string; onSpawn?: (child: ChildProcess) => void },
+): Promise<Result> {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith("PEERLOOP_")) delete env[key];
   env.PATH = o.hermetic ? o.pathDir : `${o.pathDir}${delimiter}${process.env.PATH}`;
@@ -57,11 +68,12 @@ function cli(args: string[], o: { cwd: string; pathDir: string; hermetic?: boole
     child.stderr.setEncoding("utf8").on("data", (c: string) => (stderr += c));
     child.on("error", fail);
     child.on("close", (code) => done({ code, stdout, stderr }));
+    o.onSpawn?.(child);
   });
 }
 
 async function repoWithSpec(name = "spec.md"): Promise<string> {
-  const repo = await makeRepo();
+  const repo = track(await makeRepo());
   await writeFile(join(repo, name), "# spec\n");
   await git(repo, ["add", name]);
   await git(repo, ["commit", "-m", "spec"]);
@@ -102,7 +114,7 @@ test("run completes end to end with stub CLIs", async () => {
 test("run escalates with exit 20", async () => {
   const { result } = await escalated();
   assert.equal(result.code, 20, result.stderr);
-  assert.match(result.stdout, /spec/);
+  assert.match(result.stdout, /^escalated: spec gate not approved after 1 round\(s\)/m);
   assert.match(result.stdout, /spec-round-1\.md/);
 });
 
@@ -110,8 +122,8 @@ test("status reports the escalated gate", async () => {
   const { repo, pathDir } = await escalated();
   const r = await cli(["status"], { cwd: repo, pathDir });
   assert.equal(r.code, 0, r.stderr);
-  assert.match(r.stdout, /ESCALATED/);
-  assert.match(r.stdout, /spec/);
+  assert.match(r.stdout, /^status: ESCALATED$/m);
+  assert.match(r.stdout, /^phase: spec$/m);
 });
 
 test("resume continues from the recorded phase", async () => {
@@ -204,6 +216,19 @@ test("critic code pipes the snapshot with the tracked diff to gemini on stdin", 
   assert.match(stdin, /^\+TRACKED-EDIT$/m);
 });
 
+test("critic with critic.backend agy runs agy in plan mode, with the snapshot on stdin", async () => {
+  const repo = await repoWithSpec();
+  await writeFile(join(repo, "spec-plan.md"), "plan\n");
+  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { backend: "agy", model: "m" } }));
+  await writeFile(join(repo, "README.md"), "hello\nTRACKED-EDIT\n");
+  const pathDir = await stubs("exit 9"); // gemini must not be reached
+  await stubBin(pathDir, "agy", `printf '%s\\n' "$@" > '${pathDir}/agy.argv'; cat > '${pathDir}/agy.stdin'; ${APPROVE}`);
+  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(await readFile(join(pathDir, "agy.argv"), "utf8"), /^--mode\nplan\n--model\nm\n-p\n/);
+  assert.match(await readFile(join(pathDir, "agy.stdin"), "utf8"), /^\+TRACKED-EDIT$/m);
+});
+
 test("critic code without a plan file exits 2", async () => {
   const repo = await repoWithSpec();
   const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir: await stubs() });
@@ -237,7 +262,7 @@ test("run with an invalid --from exits 2", async () => {
 });
 
 test("run outside a git repository exits 2", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-nogit-"));
+  const dir = await tempDir("peerloop-nogit-");
   await writeFile(join(dir, "spec.md"), "# spec\n");
   const r = await cli(["run", "spec.md"], { cwd: dir, pathDir: await stubs() });
   assert.equal(r.code, 2);
@@ -245,7 +270,7 @@ test("run outside a git repository exits 2", async () => {
 
 test("run with gemini missing exits 2 and names it", async () => {
   const repo = await repoWithSpec();
-  const pathDir = await mkdtemp(join(tmpdir(), "peerloop-bin-"));
+  const pathDir = await tempDir("peerloop-bin-");
   await stubBin(pathDir, "claude", CLAUDE);
   await symlink(await which("git"), join(pathDir, "git"));
   await symlink(await which("sh"), join(pathDir, "sh"));
@@ -273,7 +298,7 @@ test("critic with --round 0 exits 2", async () => {
 });
 
 test("status works outside a git repository", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-nogit-"));
+  const dir = await tempDir("peerloop-nogit-");
   const r = await cli(["status"], { cwd: dir, pathDir: await stubs() });
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /no peerloop run found/);
@@ -315,32 +340,32 @@ test("clean --all removes the work dir and COMMIT_MSG and keeps spec and plan", 
 });
 
 test("clean with nothing to remove exits 0", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-nogit-"));
+  const dir = await tempDir("peerloop-nogit-");
   const r = await cli(["clean", "--all"], { cwd: dir, pathDir: await stubs() });
   assert.equal(r.code, 0, r.stderr);
 });
 
 test("unknown subcommand exits 2", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-nogit-"));
+  const dir = await tempDir("peerloop-nogit-");
   const r = await cli(["bogus"], { cwd: dir, pathDir: await stubs() });
   assert.equal(r.code, 2);
   assert.match(r.stderr, /usage/i);
 });
 
 test("no subcommand exits 2", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-nogit-"));
+  const dir = await tempDir("peerloop-nogit-");
   const r = await cli([], { cwd: dir, pathDir: await stubs() });
   assert.equal(r.code, 2);
 });
 
 test("unknown option exits 2", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-nogit-"));
+  const dir = await tempDir("peerloop-nogit-");
   const r = await cli(["status", "--bogus"], { cwd: dir, pathDir: await stubs() });
   assert.equal(r.code, 2);
 });
 
 test("--help exits 0", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "peerloop-nogit-"));
+  const dir = await tempDir("peerloop-nogit-");
   const r = await cli(["--help"], { cwd: dir, pathDir: await stubs() });
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /usage/i);
@@ -367,4 +392,154 @@ test("clean --all refuses a commit message file that is a directory", async () =
   const r = await cli(["clean", "--all"], { cwd: repo, pathDir: await stubs() });
   assert.equal(r.code, 2, r.stderr);
   assert.ok(existsSync(join(repo, "COMMIT_MSG")));
+});
+
+test("a thrown value that is not an Error is printed as a string", async (t) => {
+  const errors: unknown[] = [];
+  t.mock.method(console, "log", () => {
+    throw "plain string failure";
+  });
+  t.mock.method(console, "error", (m: unknown) => errors.push(m));
+  assert.equal(await main(["--help"]), 1);
+  assert.deepEqual(errors, ["peerloop: plain string failure"]);
+});
+
+const excludeFile = (repo: string) => readFile(join(repo, ".git/info/exclude"), "utf8").catch(() => "");
+
+test("a run usage error leaves .git/info/exclude untouched", async () => {
+  const repo = await repoWithSpec();
+  const before = await excludeFile(repo);
+  const r = await cli(["run", "nope.md"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.equal(await excludeFile(repo), before);
+});
+
+test("a critic usage error leaves .git/info/exclude untouched", async () => {
+  const repo = await repoWithSpec();
+  const before = await excludeFile(repo);
+  const r = await cli(["critic", "spec", "--spec", "spec.md", "--round", "0"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.equal(await excludeFile(repo), before);
+});
+
+test("run refuses a commit message file that is a directory", async () => {
+  const repo = await repoWithSpec();
+  await mkdir(join(repo, "COMMIT_MSG"));
+  const r = await cli(["run", "spec.md"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /paths\.commitMsgFile.*directory/);
+});
+
+test("critic refuses a commit message file that is tracked by git", async () => {
+  const repo = await repoWithSpec();
+  await writeFile(join(repo, "COMMIT_MSG"), "tracked\n");
+  await git(repo, ["add", "COMMIT_MSG"]);
+  await git(repo, ["commit", "-m", "track it"]);
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /paths\.commitMsgFile.*tracked/);
+});
+
+test("run refuses a work dir that resolves outside the project through a symlink", async () => {
+  const repo = await repoWithSpec();
+  const outside = await tempDir("peerloop-outside-");
+  await symlink(outside, join(repo, ".peerloop"));
+  const r = await cli(["run", "spec.md"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /paths\.workDir.*outside/);
+});
+
+test("clean --all refuses a work dir symlinked outside the project and leaves it in place", async () => {
+  const repo = await repoWithSpec();
+  const outside = await tempDir("peerloop-outside-");
+  await writeFile(join(outside, "keep.txt"), "keep\n");
+  await symlink(outside, join(repo, ".peerloop"));
+  const r = await cli(["clean", "--all"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /paths\.workDir/);
+  assert.ok(existsSync(join(outside, "keep.txt")));
+});
+
+test("run refuses a commit message file under a directory symlinked outside the project", async () => {
+  const repo = await repoWithSpec();
+  const outside = await tempDir("peerloop-outside-");
+  await symlink(outside, join(repo, "out"));
+  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ paths: { commitMsgFile: "out/msg/COMMIT_MSG" } }));
+  const r = await cli(["run", "spec.md"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /paths\.commitMsgFile.*outside/);
+});
+
+const DEAD_PID = 2_000_000_000; // above any pid_max, so never a live process
+
+async function writeRunningState(repo: string, pid?: number): Promise<void> {
+  await mkdir(join(repo, ".peerloop"), { recursive: true });
+  const state = { specPath: "spec.md", planPath: "spec-plan.md", phase: "spec", round: 1, status: "RUNNING", pid };
+  await writeFile(join(repo, ".peerloop", "state.json"), JSON.stringify(state));
+}
+
+test("status reports a RUNNING state whose process is gone as stale", async () => {
+  const repo = await repoWithSpec();
+  await writeRunningState(repo, DEAD_PID);
+  const r = await cli(["status"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`^stale: process ${DEAD_PID} is not running.*killed or crashed.*run --resume`, "m"));
+});
+
+test("status reports a RUNNING state whose process is alive", async () => {
+  const repo = await repoWithSpec();
+  await writeRunningState(repo, process.pid);
+  const r = await cli(["status"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`^process: ${process.pid} is still running$`, "m"));
+});
+
+test("run exits 2 while another live run holds the state", async () => {
+  const repo = await repoWithSpec();
+  await writeRunningState(repo, process.pid);
+  const r = await cli(["run", "spec.md"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, new RegExp(`already running.*${process.pid}`));
+});
+
+test("run --resume exits 2 while another live run holds the state", async () => {
+  const repo = await repoWithSpec();
+  await writeRunningState(repo, process.pid);
+  const r = await cli(["run", "--resume"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, new RegExp(`${process.pid}`));
+});
+
+test("run --resume continues a stale RUNNING state", async () => {
+  const repo = await repoWithSpec();
+  await writeRunningState(repo, DEAD_PID);
+  const r = await cli(["run", "--resume"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(existsSync(join(repo, "COMMIT_MSG")));
+});
+
+test("run is not blocked by a RUNNING state without a pid", async () => {
+  const repo = await repoWithSpec();
+  await writeRunningState(repo);
+  const r = await cli(["run", "spec.md"], { cwd: repo, pathDir: await stubs() });
+  assert.equal(r.code, 0, r.stderr);
+});
+
+test("SIGINT during a vendor call exits 130 and records INTERRUPTED", { timeout: 10000 }, async () => {
+  const repo = await repoWithSpec();
+  const pathDir = await stubs();
+  const started = join(pathDir, "started");
+  // exec: the sleep itself receives SIGTERM from peerloop and exits at once.
+  await stubBin(pathDir, "gemini", `touch '${started}'; exec sleep 30`);
+  const r = await cli(["run", "spec.md"], {
+    cwd: repo,
+    pathDir,
+    onSpawn: async (child) => {
+      for (const end = Date.now() + 5000; !existsSync(started) && Date.now() < end; ) await new Promise((ok) => setTimeout(ok, 20));
+      child.kill("SIGINT");
+    },
+  });
+  assert.equal(r.code, 130, r.stderr);
+  const state = JSON.parse(await readFile(join(repo, ".peerloop", "state.json"), "utf8"));
+  assert.equal(state.status, "INTERRUPTED");
 });

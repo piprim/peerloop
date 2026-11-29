@@ -61,9 +61,13 @@ export async function criticPass(
 export async function runPipeline(deps: Deps, start: { specPath: string; planPath: string; from: Phase }): Promise<State> {
   const { builder, config, cwd, signal, log = () => {} } = deps;
   const { specPath, planPath } = start;
+  if (!PHASES.includes(start.from)) throw new PeerloopError(`unknown phase: ${start.from}`, 2);
   const state: State = { specPath, planPath, phase: start.from, round: 1, status: "RUNNING" };
+  // The pid lets `main` tell a live run from a stale one; terminal states drop it.
   const save = (status: State["status"]) => {
     state.status = status;
+    if (status === "RUNNING") state.pid = process.pid;
+    else delete state.pid;
     return writeState(cwd, config, state);
   };
 
@@ -102,8 +106,13 @@ export async function runPipeline(deps: Deps, start: { specPath: string; planPat
           await build(FIX_TASK[phase], result.reviewFilePath);
         }
       } else if (phase === "plan-gen") {
+        const read = () => readFile(resolve(cwd, planPath)).catch(() => null);
+        const before = await read();
         await build("write-plan");
         await requireFile(planPath, false);
+        // An existing plan the builder left byte-identical would pass as this run's plan.
+        const after = await read();
+        if (before && after && before.equals(after)) throw new PeerloopError(`${planPath}: plan file was not updated`, 1);
       } else if (phase === "exec") {
         await build("execute-plan");
       } else {

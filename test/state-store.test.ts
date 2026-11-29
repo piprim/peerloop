@@ -77,3 +77,27 @@ test("rejects a state with a non-string specPath with exit 2", (t) =>
 
 test("rejects a state with a missing planPath with exit 2", (t) =>
   rejects(t, JSON.stringify({ ...state, planPath: undefined })));
+
+test("rejects a state with a non-string lastReviewPath with exit 2", (t) =>
+  rejects(t, JSON.stringify({ ...state, lastReviewPath: 3 })));
+
+test("rejects a state with a non-integer pid with exit 2", (t) =>
+  rejects(t, JSON.stringify({ ...state, pid: "12" })));
+
+for (const pid of [0, -1]) {
+  test(`rejects a state with a non-positive pid with exit 2: ${pid}`, (t) => rejects(t, JSON.stringify({ ...state, pid })));
+}
+
+test("round-trips a state with a pid", async (t) => {
+  const cwd = tmp(t);
+  await writeState(cwd, DEFAULT_CONFIG, { ...state, status: "RUNNING", pid: 1234 });
+  assert.equal((await readState(cwd, DEFAULT_CONFIG))?.pid, 1234);
+});
+
+test("removes its temp file when the rename fails, and rethrows", async (t) => {
+  const cwd = tmp(t);
+  // A non-empty directory where state.json should be makes the rename fail.
+  mkdirSync(join(cwd, ".peerloop/state.json/x"), { recursive: true });
+  await assert.rejects(writeState(cwd, DEFAULT_CONFIG, state), (e: unknown) => (e as NodeJS.ErrnoException).code !== undefined);
+  assert.deepEqual(readdirSync(join(cwd, ".peerloop")), ["state.json"]);
+});

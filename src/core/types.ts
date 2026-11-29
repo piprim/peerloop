@@ -22,6 +22,7 @@ export interface State {
   round: number;
   status: Status;
   lastReviewPath?: string;
+  pid?: number; // the `run` process, recorded only while RUNNING
 }
 export interface CriticInput {
   phase: Gate;

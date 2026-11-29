@@ -42,6 +42,7 @@ test("happy path", async () => {
   }
   assert.equal((await readState(cwd, config))?.status, "DONE");
   assert.equal(state.lastReviewPath, join(".peerloop", "reviews", "code-round-2.md"));
+  assert.ok(builder.inputs[0].prompt.includes(".peerloop/reviews/spec-round-1.md"));
 });
 
 test("escalates after maxRounds without a final fix", async () => {
@@ -162,6 +163,7 @@ test("empty COMMIT_MSG fails", async () => {
     if (i.task === "write-commit-msg") await writeFile(join(cwd, "COMMIT_MSG"), "");
   });
   await assert.rejects(runPipeline({ builder, critic, config, cwd }, start("commit-msg")), hasExit(1));
+  assert.equal((await readState(cwd, config))?.status, "FAILED");
 });
 
 test("criticPass honours outPath", async () => {
@@ -210,4 +212,62 @@ test("a stale COMMIT_MSG left by an earlier run does not pass as a fresh draft",
   await assert.rejects(runPipeline({ builder, critic, config, cwd }, start("commit-msg")), hasExit(1));
   assert.equal((await readState(cwd, config))?.status, "FAILED");
   assert.ok(!existsSync(join(cwd, "COMMIT_MSG")));
+});
+
+test("RUNNING states record the process pid and terminal states omit it", async () => {
+  const cwd = await setup();
+  const critic = fakeCritic([OK, OK, OK]);
+  const seen: (number | undefined)[] = [];
+  const builder = fakeBuilder(cwd, planPath, async () => {
+    const s = await readState(cwd, config);
+    assert.equal(s?.status, "RUNNING");
+    seen.push(s?.pid);
+  });
+  const state = await runPipeline({ builder, critic, config, cwd }, start("spec"));
+  assert.deepEqual(seen, [process.pid, process.pid, process.pid]);
+  assert.equal(state.pid, undefined);
+  const saved = await readState(cwd, config);
+  assert.equal(saved?.status, "DONE");
+  assert.ok(saved && !("pid" in saved));
+});
+
+test("a failed run's state omits the pid", async () => {
+  const cwd = await setup();
+  const critic = fakeCritic([OK]);
+  const builder = { run: async () => {} };
+  await assert.rejects(runPipeline({ builder, critic, config, cwd }, start("spec")), hasExit(1));
+  const saved = await readState(cwd, config);
+  assert.equal(saved?.status, "FAILED");
+  assert.ok(saved && !("pid" in saved));
+});
+
+test("an unknown start phase throws with exit 2 and runs nothing", async () => {
+  const cwd = await setup(true);
+  const critic = fakeCritic([]);
+  const builder = fakeBuilder(cwd, planPath);
+  await assert.rejects(runPipeline({ builder, critic, config, cwd }, start("bogus" as Phase)), hasExit(2));
+  assert.deepEqual(builder.tasks, []);
+  assert.equal(await readState(cwd, config), null);
+});
+
+test("an existing plan left unchanged by write-plan fails the run", async () => {
+  const cwd = await setup(true);
+  const critic = fakeCritic([]);
+  const builder = { run: async () => {} };
+  await assert.rejects(runPipeline({ builder, critic, config, cwd }, start("plan-gen")), (e: unknown) => {
+    assert.ok(hasExit(1)(e));
+    assert.match((e as Error).message, /plan file was not updated/);
+    return true;
+  });
+  assert.equal((await readState(cwd, config))?.status, "FAILED");
+});
+
+test("an existing plan rewritten by write-plan passes", async () => {
+  const cwd = await setup(true);
+  const critic = fakeCritic([OK, OK]);
+  const builder = fakeBuilder(cwd, planPath, async (i) => {
+    if (i.task === "write-plan") await writeFile(join(cwd, planPath), "# plan v2\n");
+  });
+  const state = await runPipeline({ builder, critic, config, cwd }, start("plan-gen"));
+  assert.equal(state.status, "DONE");
 });

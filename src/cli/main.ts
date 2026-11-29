@@ -1,16 +1,16 @@
-import { existsSync, lstatSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { requireVendorClis } from "../core/adapters/detect.ts";
 import { createVendorAdapters } from "../core/adapters/vendor-cli.ts";
 import { loadConfig, planPathFor } from "../core/config.ts";
-import { assertGitRepo, ensureLocalExclude } from "../core/git-snapshot.ts";
+import { assertGitRepo, ensureLocalExclude, git } from "../core/git-snapshot.ts";
 import { criticPass, runPipeline } from "../core/orchestrator.ts";
 import { readState } from "../core/state-store.ts";
 import { PHASES, PeerloopError } from "../core/types.ts";
-import type { Config, Gate, Phase } from "../core/types.ts";
+import type { Config, Gate, Phase, State } from "../core/types.ts";
 
 const USAGE = `usage:
   peerloop run <spec> [--plan <file>] [--max-rounds <n>] [--from <phase>] [--backend <b>]
@@ -20,7 +20,9 @@ const USAGE = `usage:
   peerloop clean [--all]
 
 phases: ${PHASES.join(", ")}
-backends: auto, vendor-cli, pi`;
+backends: auto, vendor-cli, pi (critic.backend in the config also accepts agy)
+
+A critic --out path outside the work dir is an untracked file: later code snapshots include it.`;
 
 const log = (message: string) => console.error(`peerloop: ${message}`);
 const usageError = (message: string) => new PeerloopError(`${message}\n${USAGE}`, 2);
@@ -41,6 +43,57 @@ function requireFile(cwd: string, label: string, p: string): void {
   if (!isFile(cwd, p)) throw new PeerloopError(`${label} file not found: ${p}`, 2);
 }
 
+// Real path of `p`, resolving symlinks through its nearest existing ancestor.
+function realPathOf(p: string): string {
+  const rest: string[] = [];
+  let existing = p;
+  while (!lstatSync(existing, { throwIfNoEntry: false }) && dirname(existing) !== existing) {
+    rest.unshift(basename(existing));
+    existing = dirname(existing);
+  }
+  return join(realpathSync(existing), ...rest);
+}
+
+// Checks the configured paths before anything reads, writes or removes them.
+async function preflightPaths(cwd: string, config: Config): Promise<void> {
+  const fail = (key: string, why: string) => new PeerloopError(`paths.${key} ${why}`, 2);
+  const { workDir, commitMsgFile } = config.paths;
+  const realCwd = realpathSync(cwd);
+  for (const [key, p] of [["workDir", workDir], ["commitMsgFile", commitMsgFile]] as const) {
+    let real: string;
+    try {
+      real = realPathOf(resolve(cwd, p));
+    } catch (e) {
+      throw fail(key, `cannot be resolved: ${(e as Error).message}`);
+    }
+    const rel = relative(realCwd, real);
+    if (rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) throw fail(key, `resolves outside the project: ${real}`);
+  }
+  if (statSync(resolve(cwd, commitMsgFile), { throwIfNoEntry: false })?.isDirectory()) {
+    throw fail("commitMsgFile", `is a directory: ${commitMsgFile}`);
+  }
+  // Outside a git repository there is nothing tracked to protect.
+  const tracked = await git(cwd, ["ls-files", "-z", "--", `:(literal)${commitMsgFile}`]).catch(() => "");
+  if (tracked !== "") throw fail("commitMsgFile", `is tracked by git: ${commitMsgFile}`);
+}
+
+// ponytail: pid reuse can make a dead run look alive; a real lock file is the upgrade if that bites.
+function isAlive(pid: number): boolean {
+  if (pid <= 0) return false; // kill(0) and kill(-1) signal groups and always succeed
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM"; // exists, owned by someone else
+  }
+}
+
+function assertNotRunning(state: State | null): void {
+  if (state?.status === "RUNNING" && state.pid !== undefined && state.pid !== process.pid && isAlive(state.pid)) {
+    throw new PeerloopError(`a peerloop run is already running in this project (pid ${state.pid})`, 2);
+  }
+}
+
 function configFor(cwd: string, flags: { backend?: string; maxRounds?: string }): Config {
   return loadConfig({ cwd, home: homedir(), env: process.env, flags });
 }
@@ -51,7 +104,7 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend, maxRounds: flags["max-rounds"] });
   requireVendorClis(config, ["claude", "gemini"]);
-  await ensureLocalExclude(cwd, config);
+  await preflightPaths(cwd, config);
 
   let start: { specPath: string; planPath: string; from: Phase };
   if (flags.resume) {
@@ -60,12 +113,15 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
     }
     const state = await readState(cwd, config);
     if (!state) throw new PeerloopError("nothing to resume: no peerloop run found", 2);
+    assertNotRunning(state);
     if (state.status === "DONE") {
       console.log("nothing to resume: run already completed");
       return 0;
     }
     start = { specPath: state.specPath, planPath: state.planPath, from: state.phase };
   } else {
+    // A corrupt state file does not block a fresh run, which overwrites it.
+    assertNotRunning(await readState(cwd, config).catch(() => null));
     const specPath = positionals[0];
     if (specPath === undefined) throw usageError("run needs a spec file");
     const from = (flags.from ?? "spec") as Phase;
@@ -75,6 +131,7 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
 
   requireFile(cwd, "spec", start.specPath);
   if (PHASES.indexOf(start.from) >= PHASES.indexOf("plan")) requireFile(cwd, "plan", start.planPath);
+  await ensureLocalExclude(cwd, config);
 
   const state = await runPipeline({ ...createVendorAdapters(config), config, cwd, signal, log }, start);
   if (state.status === "ESCALATED") {
@@ -90,7 +147,7 @@ async function critic(cwd: string, positionals: string[], v: Values, signal: Abo
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend });
   requireVendorClis(config, ["gemini"]);
-  await ensureLocalExclude(cwd, config);
+  await preflightPaths(cwd, config);
 
   const [phase, ...rest] = positionals as [Gate | undefined, ...string[]];
   if (rest.length || (phase !== "spec" && phase !== "plan" && phase !== "code")) {
@@ -102,6 +159,7 @@ async function critic(cwd: string, positionals: string[], v: Values, signal: Abo
   if (!/^[1-9]\d*$/.test(round)) throw usageError("--round must be a positive integer");
   const planPath = flags.plan ?? planPathFor(flags.spec, config);
   if (phase !== "spec") requireFile(cwd, "plan", planPath);
+  await ensureLocalExclude(cwd, config);
 
   const { critic: adapter } = createVendorAdapters(config);
   const result = await criticPass(
@@ -124,14 +182,20 @@ status: ${state.status}
 spec: ${state.specPath}
 plan: ${state.planPath}
 last review: ${state.lastReviewPath ?? "none"}`);
+  if (state.status === "RUNNING") {
+    if (state.pid !== undefined && isAlive(state.pid)) console.log(`process: ${state.pid} is still running`);
+    else {
+      const who = state.pid === undefined ? "no process recorded" : `process ${state.pid} is not running`;
+      console.log(`stale: ${who}; the run was killed or crashed. Continue it with: peerloop run --resume`);
+    }
+  }
   return 0;
 }
 
 async function clean(cwd: string, all: boolean) {
-  const { paths } = configFor(cwd, {});
-  if (all && lstatSync(resolve(cwd, paths.commitMsgFile), { throwIfNoEntry: false })?.isDirectory()) {
-    throw new PeerloopError(`refusing to remove ${paths.commitMsgFile}: it is a directory`, 2);
-  }
+  const config = configFor(cwd, {});
+  await preflightPaths(cwd, config);
+  const { paths } = config;
   const targets = all ? [paths.workDir, paths.commitMsgFile] : [join(paths.workDir, "reviews"), join(paths.workDir, "context")];
   for (const p of targets) await rm(resolve(cwd, p), { recursive: true, force: true });
   return 0;
@@ -179,7 +243,7 @@ export async function main(argv: string[]): Promise<number> {
   try {
     return await dispatch(cwd, argv, controller.signal);
   } catch (e) {
-    console.error(process.env.PEERLOOP_DEBUG ? e : `peerloop: ${(e as Error).message}`);
+    console.error(process.env.PEERLOOP_DEBUG ? e : `peerloop: ${e instanceof Error ? e.message : String(e)}`);
     return e instanceof PeerloopError ? e.exitCode : 1;
   } finally {
     process.off("SIGINT", abort);

@@ -8,7 +8,7 @@ You write the spec. Claude (the Builder) and Gemini (the Critic, read-only) then
 
 ## Requirements
 
-- `claude` and `gemini` on `PATH`, installed and authenticated (`critic` alone needs only `gemini`).
+- `claude` and `gemini` on `PATH`, installed and authenticated (`critic` alone needs only `gemini`). With `critic.backend: "agy"`, `agy` replaces `gemini`.
 - Node >= 22.19.
 - A git repository with at least one commit, as the working directory.
 
@@ -33,7 +33,7 @@ nix run git+https://github.com/piprim/peerloop -- --help
 nix profile install git+https://github.com/piprim/peerloop
 ```
 
-`nix develop` gives a shell with Node and `tsc`.
+`nix develop` gives a shell with Node; `npm install` inside it provides `tsc`.
 
 ### As a Claude Code plugin
 
@@ -64,9 +64,9 @@ peerloop status
 peerloop clean [--all]
 ```
 
-- **`run`** drives the whole pipeline with headless `claude` and `gemini`. Phases: `spec`, `plan-gen`, `plan`, `exec`, `code`, `commit-msg`. `--from` starts at a later phase; `--resume` restarts the recorded phase of the last run at round 1. The plan path defaults to the spec path with `.md` replaced by `-plan.md`.
-- **`critic`** runs one read-only review pass and prints the path of the review file (default `.peerloop/reviews/<phase>-round-<n>.md`). The `plan` and `code` phases need the plan file to exist. `peerloop-critic` is a shorthand for it.
-- **`status`** shows the state of the last `run` (`critic` does not record state).
+- **`run`** drives the whole pipeline with headless `claude` and `gemini`. Phases: `spec`, `plan-gen`, `plan`, `exec`, `code`, `commit-msg`. `--from` starts at a later phase; `--resume` restarts the recorded phase of the last run at round 1. The plan path defaults to the spec path with `.md` replaced by `-plan.md`. If the plan file already exists when `plan-gen` starts, the Builder must change it: a byte-identical plan fails the run with exit `1` ("plan file was not updated"). `run` (with or without `--resume`) exits `2` while the state file records a `RUNNING` run whose process is still alive.
+- **`critic`** runs one read-only review pass and prints the path of the review file (default `.peerloop/reviews/<phase>-round-<n>.md`). The `plan` and `code` phases need the plan file to exist. `peerloop-critic` is a shorthand for it. An `--out` path outside the work directory is an untracked file, so later code snapshots include it.
+- **`status`** shows the state of the last `run` (`critic` does not record state). For a `RUNNING` state it says whether that process is still alive; if it is not, the run is stale (it was killed or crashed) and `run --resume` continues it.
 - **`clean`** removes the reviews and code snapshot. `--all` removes the whole work directory and `COMMIT_MSG`. Neither deletes the spec or plan.
 
 `--backend` accepts `auto`, `vendor-cli` or `pi`. The Pi backend is not available yet: `run` and `critic` reject `pi` with exit `2`.
@@ -76,8 +76,8 @@ peerloop clean [--all]
 | Code | Meaning |
 |------|---------|
 | `0` | Success, or approved |
-| `1` | Runtime failure: a vendor CLI failed or timed out, `HEAD` changed, or the Critic changed the working tree |
-| `2` | Usage or config error, missing file or binary, not a git repository with a commit |
+| `1` | Runtime failure: a vendor CLI failed, timed out or wrote more than 10 MiB to stdout, `HEAD` changed, the Critic changed the working tree, or `write-plan` left an existing plan unchanged |
+| `2` | Usage or config error, missing file, binary or working directory, a configured path that fails the path checks, another live `run` in the project, not a git repository with a commit |
 | `10` | Changes required (`critic`) |
 | `20` | Escalated: a gate was not approved within `maxRounds` (`run`) |
 | `130` | Interrupted |
@@ -92,20 +92,25 @@ JSON, later layers winning: `~/.config/peerloop/config.json`, `.peerloop.json` i
 |-----|---------|----------------------|---------|
 | `backend` | `"auto"` | `PEERLOOP_BACKEND` | `auto`, `vendor-cli` or `pi` |
 | `maxRounds` | `4` | `PEERLOOP_MAX_ROUNDS` | Critic passes per gate in `run` (`--max-rounds`) |
-| `timeoutSeconds` | `600` | `PEERLOOP_TIMEOUT_SECONDS` | Limit for one Critic call |
-| `manageGitExclude` | `true` | | Add the work directory and commit message file to git's local `info/exclude` |
+| `timeoutSeconds` | `600` | `PEERLOOP_TIMEOUT_SECONDS` | Limit for one Critic call, at most `2147483` |
+| `manageGitExclude` | `true` | | Boolean. Add the work directory and commit message file to git's local `info/exclude` |
 | `paths.planSuffix` | `"-plan.md"` | | Suffix of the default plan path |
-| `paths.workDir` | `".peerloop"` | | Transient files. Relative path inside the project, outside `.git` |
-| `paths.commitMsgFile` | `"COMMIT_MSG"` | | Relative path inside the project |
-| `builder.model` | `""` (CLI default) | `PEERLOOP_BUILDER_MODEL` | Passed to `claude --model` |
-| `builder.timeoutSeconds` | `3600` | `PEERLOOP_BUILDER_TIMEOUT_SECONDS` | Limit for one Builder step |
+| `paths.workDir` | `".peerloop"` | | Transient files. Relative path inside the project, outside `.git`; with symlinks resolved, it must stay inside the project |
+| `paths.commitMsgFile` | `"COMMIT_MSG"` | | Relative path inside the project; with symlinks resolved, it must stay inside the project, and it must not be a directory or a file tracked by git |
+| `builder.model` | `""` (CLI default) | `PEERLOOP_BUILDER_MODEL` | String, passed to `claude --model` |
+| `builder.timeoutSeconds` | `3600` | `PEERLOOP_BUILDER_TIMEOUT_SECONDS` | Limit for one Builder step, at most `2147483` |
 | `builder.extraAllowedTools` | `[]` | | Added to the Builder's `--allowedTools`, e.g. `["Bash(make test:*)"]` |
-| `critic.model` | `""` (CLI default) | `PEERLOOP_CRITIC_MODEL` | Passed to `gemini -m` |
-| `critic.maxSnapshotFileBytes` | `65536` | | Bytes of each untracked file embedded in the code snapshot |
+| `critic.model` | `""` (CLI default) | `PEERLOOP_CRITIC_MODEL` | String, passed to `gemini -m` (or `agy --model`) |
+| `critic.backend` | `"auto"` | `PEERLOOP_CRITIC_BACKEND` | `agy` runs the Critic with the Antigravity CLI (`agy --mode plan [--model <m>] -p <prompt>`) instead of `gemini`. Not yet verified against a running `agy` |
+| `critic.maxSnapshotFileBytes` | `65536` | | Bytes of each untracked file embedded in the code snapshot (all untracked files together are capped at 1 MiB, see Limits) |
+
+Numeric values from environment variables and flags must be plain decimal digits: `1e3`, `0x10` or ` 5 ` exit `2`.
 
 `critic` ignores `maxRounds`: each call is one pass. The skill's limit of 4 rounds per gate is fixed in the skill text, so changing `maxRounds` does not change it.
 
-`builder.provider`, `builder.backend`, `critic.provider` and `critic.backend` are accepted and unused for now.
+`builder.provider` and `critic.provider` must be strings and are unused for now. `builder.backend` and `critic.backend` must be `auto`, `vendor-cli` or `pi` (`critic.backend` also accepts `agy`, see the table), and are otherwise unused for now, except that `pi` is rejected with exit `2` (not available yet) for a role the command needs: the Builder in `run`, the Critic in `run` and `critic`.
+
+Before using them, `run`, `critic` and `clean` check the work directory and commit message paths and exit `2`, naming the config key, if either resolves outside the project (symlinks included) or to the project root itself, if the commit message target is a directory, or if it is a file tracked by git.
 
 The only commands peerloop grants the Builder are `git status`, `git diff` and the test commands of npm, pnpm, cargo, go, pytest and `node --test`; add yours with `builder.extraAllowedTools`. A project's `.peerloop.json` can widen what the Builder is allowed to run, so read it before running peerloop in a repository you do not trust.
 
@@ -115,7 +120,15 @@ Your own and the project's Claude Code settings (allow rules, hooks, default per
 
 No peerloop step runs `git commit`, `git push`, `git reset` or `git clean`. In `run`, the Builder is also started with those four commands disallowed, and a changed `HEAD` after any Builder or Critic call fails the run. That `HEAD` check only detects a changed `HEAD` SHA. It cannot prevent a commit made indirectly (for example by a test script), and it does not see `git stash`, `git checkout -- <file>`, a commit made on another branch, or a push.
 
-The Critic runs in Gemini's plan mode, and is told not to leave it, run shell commands or edit files. Plan mode is not a hard read-only sandbox: in a headless run Gemini approves its own request to exit plan mode and then runs in YOLO mode, so a single model decision gives the Critic every tool. Any change to non-ignored files in the working tree or to `HEAD` during a review fails the run with exit `1`. The guard does not see pushes, edits to ignored files, anything outside the repository, `COMMIT_MSG`, the work directory (`.peerloop/`), or untracked nested git repositories.
+The Critic runs in Gemini's plan mode, and is told not to leave it, run shell commands or edit files. Plan mode is not a hard read-only sandbox: in a headless run Gemini approves its own request to exit plan mode and then runs in YOLO mode, so a single model decision gives the Critic every tool. Any change to non-ignored files in the working tree or to `HEAD` during a review fails the run with exit `1`. The guard does not see pushes, edits to ignored files, anything outside the repository, `COMMIT_MSG` or the work directory (`.peerloop/`). An untracked nested git repository is covered through its own fingerprint (its `HEAD` and snapshot); one with no commits is listed as unreadable, so edits inside it are not seen.
+
+## Limits
+
+- The `agy` Critic is built from `agy --help` alone. Two things are unconfirmed: that its plan mode keeps it from editing files (the working-tree guard still fails the run if it does), and that it reads the code snapshot from stdin. Check both with one `peerloop critic code` run before relying on it.
+- Code snapshot: each untracked file embeds at most `critic.maxSnapshotFileBytes`, and all untracked files together at most 1 MiB. Past that cap, files are listed with size and sha256 only, after one notice; the tracked diff is never capped. Whether an untracked file is executable is part of its listing, so `chmod +x` counts as a change.
+- To fingerprint an untracked nested git repository, peerloop runs `git status` and `git diff` inside it, so that repository's own git configuration applies.
+- A vendor CLI that writes more than 10 MiB to stdout is killed, and the call fails with exit `1`.
+- The live-run check uses the pid recorded in the state file. A reused pid can make a dead run look alive; delete `.peerloop/state.json` (or run `peerloop clean --all`) if `run` refuses a run you know has ended.
 
 ## Development
 

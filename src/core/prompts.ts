@@ -14,6 +14,7 @@ export function assertPromptSize(prompt: string): void {
 }
 
 export function criticPrompt(i: { phase: Gate; specPath: string; planPath: string; snapshotPath?: string; round: number }): string {
+  if (i.phase === "code" && i.snapshotPath === undefined) throw new Error("criticPrompt: the code phase needs a snapshotPath");
   const subject: Record<Gate, string> = {
     spec: `Review the specification at \`${i.specPath}\`.`,
     plan: `Review the implementation plan at \`${i.planPath}\` against the specification at \`${i.specPath}\`. Look for missing requirements and drift from the specification.`,
@@ -38,18 +39,19 @@ Do not write the other verdict line anywhere else in your reply.`;
 }
 
 export function builderPrompt(i: { task: BuilderTask; specPath: string; planPath: string; reviewPath?: string; commitMsgFile: string }): string {
+  if (i.task.startsWith("fix-") && i.reviewPath === undefined) throw new Error(`builderPrompt: ${i.task} needs a reviewPath`);
   const files = `The specification is at \`${i.specPath}\`. The implementation plan path is \`${i.planPath}\`.`;
   const fix = (target: string, log: string) => `Address the latest Critic review at \`${i.reviewPath}\` by editing ${target}.
 If you reject a Critic suggestion on technical grounds or because it violates user constraints, document the reason briefly under a \`## Decision Log\` section in ${log}.`;
 
   const work: Record<BuilderTask, string> = {
     "fix-spec": fix("the specification", "the specification"),
-    "write-plan": `Write an implementation plan for the specification to \`${i.planPath}\`. Cover every requirement, including how it will be tested. Do not implement anything yet.`,
+    "write-plan": `Write an implementation plan for the specification to \`${i.planPath}\`. If a plan file already exists at that path, rewrite it for this specification; it must not be left as is (an unchanged plan fails the run). Cover every requirement, including how it will be tested. Do not implement anything yet.`,
     "fix-plan": fix("the implementation plan (and the specification if needed)", "the plan or the specification"),
     "execute-plan": `Implement the plan, with tests, following the specification. Run the tests and make them pass.`,
     "fix-code": `${fix("the code and tests", "the plan or the specification")}
 Then re-run the tests and make them pass.`,
-    "write-commit-msg": `Write a commit message for the working-tree changes (including untracked files) to \`${i.commitMsgFile}\`. Do nothing else: do not edit any other file.`,
+    "write-commit-msg": `Write a commit message for the working-tree changes (including untracked files) to \`${i.commitMsgFile}\`: a subject line of at most 72 characters, a blank line, then a body saying what changed and why. Do nothing else: do not edit any other file, and do not stage files.`,
   };
 
   return `You are the Builder in a Builder/Critic review loop.

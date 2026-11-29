@@ -17,7 +17,9 @@ export function onPath(bin: string, env: Record<string, string | undefined> = pr
 }
 
 export function requireVendorClis(config: Config, need: ("claude" | "gemini")[], env?: Record<string, string | undefined>): void {
-  if (config.backend === "pi") throw new PeerloopError("the pi backend is not available yet; use auto or vendor-cli", 2);
-  const missing = need.filter((bin) => !onPath(bin, env));
+  const piRole = (need.includes("claude") && config.builder.backend === "pi") || (need.includes("gemini") && config.critic.backend === "pi");
+  if (config.backend === "pi" || piRole) throw new PeerloopError("the pi backend is not available yet; use auto or vendor-cli", 2);
+  const bins = need.map((bin) => (bin === "gemini" && config.critic.backend === "agy" ? "agy" : bin));
+  const missing = bins.filter((bin) => !onPath(bin, env));
   if (missing.length) throw new PeerloopError(`not found on PATH: ${missing.join(", ")}`, 2);
 }

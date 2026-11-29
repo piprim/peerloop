@@ -15,6 +15,11 @@ const cases: [string, string, string][] = [
   ["rejects empty output", "", "MALFORMED"],
   ["rejects whitespace-only output", " \n\t\n", "MALFORMED"],
   ["rejects an unknown token", "VERDICT: MAYBE", "MALFORMED"],
+  ["approves through an OSC hyperlink ended by BEL", "ok\n\x1b]8;;https://x.invalid\x07VERDICT: APPROVED\x1b]8;;\x07\n", "APPROVED"],
+  ["approves through an OSC hyperlink ended by ST", "ok\n\x1b]8;;https://x.invalid\x1b\\VERDICT: APPROVED\x1b]8;;\x1b\\\n", "APPROVED"],
+  ["approves through a lone ESC sequence", "ok\n\x1b7VERDICT: APPROVED\x1b8\n", "APPROVED"],
+  ["rejects a conflicting verdict hidden behind an unterminated OSC", "x\x1b]0;t\nVERDICT: CHANGES_REQUIRED\n\x07\nVERDICT: APPROVED\n", "MALFORMED"],
+  ["rejects output that is only escape sequences", "\x1b[0m\x1b]0;title\x07\x1b7\n", "MALFORMED"],
 ];
 for (const [name, input, status] of cases) {
   test(name, () => assert.equal(parseVerdict(input).status, status));

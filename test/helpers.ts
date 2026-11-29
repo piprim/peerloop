@@ -37,12 +37,15 @@ export function fakeBuilder(
   cwd: string,
   planPath: string,
   extra?: (input: BuilderInput) => Promise<void>,
-): BuilderAdapter & { tasks: BuilderTask[] } {
+): BuilderAdapter & { tasks: BuilderTask[]; inputs: BuilderInput[] } {
   const tasks: BuilderTask[] = [];
+  const inputs: BuilderInput[] = [];
   return {
     tasks,
+    inputs,
     async run(input) {
       tasks.push(input.task);
+      inputs.push(input);
       if (input.task === "write-plan") await writeFile(resolve(cwd, planPath), "# plan\n");
       if (input.task === "write-commit-msg") await writeFile(resolve(cwd, "COMMIT_MSG"), "feat: thing\n");
       await extra?.(input);

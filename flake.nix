@@ -23,7 +23,7 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.nodejs_22 pkgs.typescript ];
+          packages = [ pkgs.nodejs_22 ];
         };
       });
     };

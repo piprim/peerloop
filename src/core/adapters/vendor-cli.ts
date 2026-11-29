@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import type { ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { assertPromptSize } from "../prompts.ts";
@@ -16,11 +17,19 @@ export const DISALLOWED_TOOLS: readonly string[] = [
 
 const OUTPUT_TAIL_CHARS = 4096;
 const KILL_GRACE_MS = 2000;
+// A review or build log beyond this is a runaway child, not output worth keeping in memory.
+export const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
 
 // `--skip-trust`: in an untrusted folder Gemini silently drops plan mode.
 export function geminiArgs(prompt: string, model: string): string[] {
   assertPromptSize(prompt);
   return ["--approval-mode=plan", "--skip-trust", ...(model ? ["-m", model] : []), "-p", prompt];
+}
+
+// ponytail: flags are from `agy --help` only; no real run has confirmed that plan mode is read-only or that print mode reads stdin.
+export function agyArgs(prompt: string, model: string): string[] {
+  assertPromptSize(prompt);
+  return ["--mode", "plan", ...(model ? ["--model", model] : []), "-p", prompt];
 }
 
 // The prompt goes directly after `-p` because `--allowedTools` is variadic.
@@ -35,16 +44,19 @@ export function claudeArgs(prompt: string, model: string, extraAllowedTools: str
 }
 
 // Resolves to stdout. `o.stdin`, when given, is written to the child and the pipe closed; otherwise stdin is ignored.
-// Rejects with exit code 130 if `o.signal` aborted, 2 if the binary is missing, else 1.
+// Rejects with exit code 130 if `o.signal` aborted, 2 if the binary or `o.cwd` is missing, else 1.
 export function runCli(cmd: string, args: string[], o: { cwd: string; timeoutMs: number; signal?: AbortSignal; stdin?: string }): Promise<string> {
   return new Promise((resolve, reject) => {
     if (o.signal?.aborted) return reject(new PeerloopError("interrupted", 130));
     const timeout = AbortSignal.timeout(o.timeoutMs);
-    const signal = o.signal ? AbortSignal.any([o.signal, timeout]) : timeout;
+    const overflow = new AbortController();
+    const signal = AbortSignal.any([...(o.signal ? [o.signal] : []), timeout, overflow.signal]);
     const abortError = () =>
       o.signal?.aborted
         ? new PeerloopError("interrupted", 130)
-        : new PeerloopError(`${cmd} timed out after ${o.timeoutMs / 1000}s`, 1);
+        : overflow.signal.aborted
+          ? new PeerloopError(`${cmd} wrote more than ${MAX_STDOUT_BYTES} bytes to stdout`, 1)
+          : new PeerloopError(`${cmd} timed out after ${o.timeoutMs / 1000}s`, 1);
 
     const stdin = o.stdin === undefined ? "ignore" : "pipe";
     // ponytail: only the direct child is signalled; kill the process group if vendor CLIs are seen leaving orphans.
@@ -53,8 +65,13 @@ export function runCli(cmd: string, args: string[], o: { cwd: string; timeoutMs:
     child.stdin?.on("error", () => {}).end(o.stdin);
 
     let stdout = "";
+    let stdoutBytes = 0;
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdoutBytes += Buffer.byteLength(chunk);
+      if (stdoutBytes > MAX_STDOUT_BYTES) overflow.abort();
+      else stdout += chunk;
+    });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr = (stderr + chunk).slice(-OUTPUT_TAIL_CHARS)));
 
     let killTimer: NodeJS.Timeout | undefined;
@@ -70,6 +87,8 @@ export function runCli(cmd: string, args: string[], o: { cwd: string; timeoutMs:
 
     child.on("error", (e: NodeJS.ErrnoException) => {
       if (signal.aborted) return reject(abortError());
+      // spawn reports a missing cwd as ENOENT too, which would blame the binary.
+      if (!existsSync(o.cwd)) return reject(new PeerloopError(`working directory does not exist: ${o.cwd}`, 2));
       reject(new PeerloopError(`cannot run ${cmd}: ${e.message}`, e.code === "ENOENT" ? 2 : 1));
     });
     child.on("close", (code, killedBy) => {
@@ -94,8 +113,9 @@ export function createVendorAdapters(config: Config): { builder: BuilderAdapter;
     },
     critic: {
       async review({ prompt, cwd, signal, stdin }) {
-        const args = geminiArgs(prompt, config.critic.model);
-        return runCli("gemini", args, { cwd, signal, stdin, timeoutMs: config.timeoutSeconds * 1000 });
+        const agy = config.critic.backend === "agy";
+        const args = (agy ? agyArgs : geminiArgs)(prompt, config.critic.model);
+        return runCli(agy ? "agy" : "gemini", args, { cwd, signal, stdin, timeoutMs: config.timeoutSeconds * 1000 });
       },
     },
   };

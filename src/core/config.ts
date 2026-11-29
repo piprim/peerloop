@@ -47,7 +47,12 @@ function readConfigFile(path: string): Obj {
   return parsed;
 }
 
-const toNumber = (v: string | undefined) => (v === undefined ? undefined : Number(v));
+// Plain decimal digits only (no `1e3`, `0x10` or spaces); anything else becomes NaN and fails validation.
+const toNumber = (v: string | undefined) => (v === undefined ? undefined : /^\d+$/.test(v) ? Number(v) : NaN);
+
+// Node timers overflow above 2^31 - 1 ms.
+const MAX_TIMEOUT_SECONDS = 2147483;
+const BACKENDS = ["auto", "vendor-cli", "pi"];
 
 function validate(c: Config): void {
   const check = (ok: boolean, key: string, expected: string) => {
@@ -61,7 +66,16 @@ function validate(c: Config): void {
     ["critic.maxSnapshotFileBytes", c.critic?.maxSnapshotFileBytes],
   ];
   for (const [key, v] of positive) check(Number.isInteger(v) && (v as number) > 0, key, "a positive integer");
-  check(["auto", "vendor-cli", "pi"].includes(c.backend), "backend", "auto, vendor-cli or pi");
+  check(c.timeoutSeconds <= MAX_TIMEOUT_SECONDS, "timeoutSeconds", `at most ${MAX_TIMEOUT_SECONDS}`);
+  check(c.builder.timeoutSeconds <= MAX_TIMEOUT_SECONDS, "builder.timeoutSeconds", `at most ${MAX_TIMEOUT_SECONDS}`);
+  check(typeof c.manageGitExclude === "boolean", "manageGitExclude", "a boolean");
+  check(BACKENDS.includes(c.backend), "backend", "auto, vendor-cli or pi");
+  for (const role of ["builder", "critic"] as const) {
+    // `agy` (Antigravity CLI) is a Critic only.
+    const agy = role === "critic" && c.critic.backend === "agy";
+    check(agy || BACKENDS.includes(c[role].backend), `${role}.backend`, role === "critic" ? "auto, vendor-cli, pi or agy" : "auto, vendor-cli or pi");
+    for (const key of ["model", "provider"] as const) check(typeof c[role][key] === "string", `${role}.${key}`, "a string");
+  }
   const tools: unknown = c.builder?.extraAllowedTools;
   check(Array.isArray(tools) && tools.every((t) => typeof t === "string"), "builder.extraAllowedTools", "an array of strings");
   for (const key of ["planSuffix", "workDir", "commitMsgFile"] as const) {
@@ -92,7 +106,7 @@ export function loadConfig({ cwd, home, env: rawEnv, flags }: ConfigSources): Co
       maxRounds: toNumber(env.PEERLOOP_MAX_ROUNDS),
       timeoutSeconds: toNumber(env.PEERLOOP_TIMEOUT_SECONDS),
       builder: { timeoutSeconds: toNumber(env.PEERLOOP_BUILDER_TIMEOUT_SECONDS), model: env.PEERLOOP_BUILDER_MODEL },
-      critic: { model: env.PEERLOOP_CRITIC_MODEL },
+      critic: { model: env.PEERLOOP_CRITIC_MODEL, backend: env.PEERLOOP_CRITIC_BACKEND },
     },
     { backend: flags.backend, maxRounds: toNumber(flags.maxRounds) },
   ];

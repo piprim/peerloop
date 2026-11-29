@@ -90,7 +90,7 @@ test("commit message prompt names the commit message file", () => {
 
 test("prompts stay small", () => {
   const all = [...gates.map(critic), ...tasks.map(builder)];
-  for (const prompt of all) assert.ok(Buffer.byteLength(prompt) < 4000, prompt);
+  for (const [i, prompt] of all.entries()) assert.ok(Buffer.byteLength(prompt) < 4000, `prompt ${i} is ${Buffer.byteLength(prompt)} bytes`);
 });
 
 test("assertPromptSize throws above 100 KB", () => {
@@ -101,4 +101,26 @@ test("assertPromptSize throws above 100 KB", () => {
 
 test("assertPromptSize counts bytes, not characters", () => {
   assert.throws(() => assertPromptSize("é".repeat(50_001)), Error);
+});
+
+test("write-plan prompt says an existing plan file must be rewritten", () => {
+  assert.match(builder("write-plan"), /if a plan file already exists at that path, rewrite it[^.]*left as is/i);
+});
+
+test("code critic prompt without a snapshot path throws", () => {
+  assert.throws(() => criticPrompt({ phase: "code", specPath, planPath, round: 1 }), /snapshotPath/);
+});
+
+test("builder fix prompt without a review path throws", () => {
+  for (const task of fixTasks) {
+    assert.throws(() => builderPrompt({ task, specPath, planPath, commitMsgFile }), /reviewPath/, task);
+  }
+});
+
+test("commit message prompt gives format guidance and forbids staging", () => {
+  const prompt = builder("write-commit-msg");
+  assert.match(prompt, /subject line of at most 72 characters/i);
+  assert.match(prompt, /blank line/i);
+  assert.match(prompt, /body[^.]*what changed and why/i);
+  assert.match(prompt, /do not stage/i);
 });
