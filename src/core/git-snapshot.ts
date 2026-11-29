@@ -106,7 +106,9 @@ async function untrackedSection(cwd: string, path: string, config: Config, budge
   }
 }
 
-export async function buildSnapshot(cwd: string, config: Config): Promise<string> {
+// `base` is the commit the diff starts from: HEAD for uncommitted work only, or an older commit to
+// also cover what a feature branch has committed since.
+export async function buildSnapshot(cwd: string, config: Config, base = "HEAD"): Promise<string> {
   // ":/" covers the whole repository; the excludes stay relative to cwd.
   const paths = [":/", `:(exclude)${config.paths.workDir}`, `:(exclude)${config.paths.commitMsgFile}`];
   const branch = (await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
@@ -114,13 +116,13 @@ export async function buildSnapshot(cwd: string, config: Config): Promise<string
   // --no-optional-locks: status must not rewrite the index.
   const status = await git(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "--", ...paths]);
   // The flags keep user git config from adding colour codes or running external diff programs.
-  const diff = await git(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD", "--", ...paths]);
+  const diff = await git(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--", ...paths]);
   const untracked = await git(cwd, ["ls-files", "-z", "--others", "--exclude-standard", "--", ...paths]);
 
   const sections = [
     `# Code snapshot\n\nBranch: ${branch}\nHEAD: ${head}\n`,
     block("Status", status),
-    block("Diff against HEAD", diff),
+    block(`Diff against ${base}`, diff),
   ];
   const budget: Budget = { left: SNAPSHOT_UNTRACKED_CAP_BYTES, noticed: false };
   for (const path of untracked.split("\0").filter(Boolean)) {
@@ -129,9 +131,9 @@ export async function buildSnapshot(cwd: string, config: Config): Promise<string
   return sections.join("\n");
 }
 
-export async function writeSnapshot(cwd: string, config: Config): Promise<string> {
+export async function writeSnapshot(cwd: string, config: Config, base?: string): Promise<string> {
   const path = join(config.paths.workDir, "context", "code-snapshot.md");
-  const content = await buildSnapshot(cwd, config);
+  const content = await buildSnapshot(cwd, config, base);
   await mkdir(dirname(resolve(cwd, path)), { recursive: true });
   await writeFile(resolve(cwd, path), content);
   return path;

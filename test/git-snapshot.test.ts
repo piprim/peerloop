@@ -371,3 +371,12 @@ test("the tracked diff is never capped", async (t) => {
   assert.ok(out.includes("END-OF-TRACKED"));
   assert.ok(out.includes("untracked\n"));
 });
+
+test("snapshot against a base includes commits made since it", async (t) => {
+  const repo = await repoFor(t);
+  const base = await headSha(repo);
+  await put(repo, "README.md", "hello\nCOMMITTED-EDIT\n");
+  await git(repo, ["commit", "-am", "edit"]);
+  assert.doesNotMatch(await buildSnapshot(repo, DEFAULT_CONFIG), /COMMITTED-EDIT/);
+  assert.match(await buildSnapshot(repo, DEFAULT_CONFIG, base), /^\+COMMITTED-EDIT$/m);
+});

@@ -15,13 +15,14 @@ import type { Config, Gate, Phase, State } from "../core/types.ts";
 const USAGE = `usage:
   peerloop run <spec> [--plan <file>] [--max-rounds <n>] [--from <phase>] [--backend <b>]
   peerloop run --resume [--max-rounds <n>] [--backend <b>]
-  peerloop critic <spec|plan|code> --spec <file> [--plan <file>] [--round <n>] [--out <file>] [--backend <b>]
+  peerloop critic <spec|plan|code> --spec <file> [--plan <file>] [--round <n>] [--out <file>] [--base <ref>] [--backend <b>]
   peerloop status
   peerloop clean [--all]
 
 phases: ${PHASES.join(", ")}
 backends: auto, vendor-cli, pi (critic.backend in the config also accepts agy)
 
+critic code --base <ref> reviews everything since the branch left <ref>, commits included; it refuses to run on <ref> itself.
 A critic --out path outside the work dir is an untracked file: later code snapshots include it.`;
 
 const log = (message: string) => console.error(`peerloop: ${message}`);
@@ -30,7 +31,7 @@ const usageError = (message: string) => new PeerloopError(`${message}\n${USAGE}`
 const str = { type: "string" } as const;
 const OPTIONS = {
   run: { plan: str, "max-rounds": str, from: str, backend: str, resume: { type: "boolean" } },
-  critic: { spec: str, plan: str, round: str, out: str, backend: str },
+  critic: { spec: str, plan: str, round: str, out: str, base: str, backend: str },
   status: {},
   clean: { all: { type: "boolean" } },
 } as const;
@@ -142,8 +143,23 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
   return 0;
 }
 
+// The commit where the current branch left `ref`. Committed work is only reviewable against a base,
+// so it must live on a branch of its own: running on `ref` itself is refused.
+async function forkPoint(cwd: string, ref: string): Promise<string> {
+  const branch = (await git(cwd, ["branch", "--show-current"])).trim();
+  if (branch === ref || ref.endsWith(`/${branch}`)) {
+    throw new PeerloopError(`--base ${ref}: the work must be on a branch other than ${branch}; create one before committing`, 2);
+  }
+  try {
+    // `--end-of-options`: a ref starting with `-` is never read as an option.
+    return (await git(cwd, ["merge-base", "--end-of-options", ref, "HEAD"])).trim();
+  } catch {
+    throw new PeerloopError(`--base ${ref}: not a commit sharing history with HEAD`, 2);
+  }
+}
+
 async function critic(cwd: string, positionals: string[], v: Values, signal: AbortSignal) {
-  const flags = v as { spec?: string; plan?: string; round?: string; out?: string; backend?: string };
+  const flags = v as { spec?: string; plan?: string; round?: string; out?: string; base?: string; backend?: string };
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend });
   requireVendorClis(config, ["gemini"]);
@@ -159,12 +175,14 @@ async function critic(cwd: string, positionals: string[], v: Values, signal: Abo
   if (!/^[1-9]\d*$/.test(round)) throw usageError("--round must be a positive integer");
   const planPath = flags.plan ?? planPathFor(flags.spec, config);
   if (phase !== "spec") requireFile(cwd, "plan", planPath);
+  if (flags.base !== undefined && phase !== "code") throw usageError("--base only applies to critic code");
+  const base = flags.base === undefined ? undefined : await forkPoint(cwd, flags.base);
   await ensureLocalExclude(cwd, config);
 
   const { critic: adapter } = createVendorAdapters(config);
   const result = await criticPass(
     { critic: adapter, config, cwd, signal },
-    { phase, specPath: flags.spec, planPath, round: Number(round), outPath: flags.out },
+    { phase, specPath: flags.spec, planPath, round: Number(round), outPath: flags.out, base },
   );
   console.log(result.reviewFilePath);
   return result.verdict === "APPROVED" ? 0 : 10;

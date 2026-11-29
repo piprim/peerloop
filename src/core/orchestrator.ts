@@ -26,12 +26,12 @@ function checkInterrupted(signal?: AbortSignal): void {
 
 export async function criticPass(
   deps: Pick<Deps, "critic" | "config" | "cwd" | "signal">,
-  i: { phase: Gate; specPath: string; planPath: string; round: number; outPath?: string },
+  i: { phase: Gate; specPath: string; planPath: string; round: number; outPath?: string; base?: string },
 ): Promise<CriticResult> {
   const { critic, config, cwd, signal } = deps;
   checkInterrupted(signal);
   const started = Date.now();
-  const snapshotPath = i.phase === "code" ? await writeSnapshot(cwd, config) : undefined;
+  const snapshotPath = i.phase === "code" ? await writeSnapshot(cwd, config, i.base) : undefined;
   const prompt = criticPrompt({ ...i, snapshotPath });
   // On stdin because Gemini's read_file refuses the git-ignored work dir.
   const stdin = snapshotPath === undefined ? undefined : await readFile(resolve(cwd, snapshotPath), "utf8");

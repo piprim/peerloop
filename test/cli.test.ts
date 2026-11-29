@@ -229,6 +229,49 @@ test("critic with critic.backend agy runs agy in plan mode, with the snapshot on
   assert.match(await readFile(join(pathDir, "agy.stdin"), "utf8"), /^\+TRACKED-EDIT$/m);
 });
 
+// A repo on a feature branch with one commit since `base`, and a gemini stub that records its stdin.
+async function branched(): Promise<{ repo: string; pathDir: string; base: string }> {
+  const repo = await repoWithSpec();
+  const base = (await git(repo, ["branch", "--show-current"])).trim();
+  await git(repo, ["checkout", "-q", "-b", "feat"]);
+  await writeFile(join(repo, "README.md"), "hello\nCOMMITTED-EDIT\n");
+  await git(repo, ["commit", "-qam", "edit"]);
+  await writeFile(join(repo, "spec-plan.md"), "plan\n");
+  const pathDir = await stubs();
+  await stubBin(pathDir, "gemini", `cat > '${pathDir}/gemini.stdin'; ${APPROVE}`);
+  return { repo, pathDir, base };
+}
+
+test("critic code --base reviews the commits made since the base", async () => {
+  const { repo, pathDir, base } = await branched();
+  const r = await cli(["critic", "code", "--spec", "spec.md", "--base", base], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(await readFile(join(pathDir, "gemini.stdin"), "utf8"), /^\+COMMITTED-EDIT$/m);
+});
+
+test("critic code --base refuses to run on the base branch itself", async () => {
+  const { repo, pathDir, base } = await branched();
+  await git(repo, ["checkout", "-q", base]);
+  const r = await cli(["critic", "code", "--spec", "spec.md", "--base", base], { cwd: repo, pathDir });
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /branch other than/);
+  assert.ok(!existsSync(join(pathDir, "gemini.stdin")));
+});
+
+test("critic code --base with an unknown ref exits 2", async () => {
+  const { repo, pathDir } = await branched();
+  const r = await cli(["critic", "code", "--spec", "spec.md", "--base", "nope"], { cwd: repo, pathDir });
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /--base nope/);
+});
+
+test("critic spec --base is a usage error", async () => {
+  const { repo, pathDir, base } = await branched();
+  const r = await cli(["critic", "spec", "--spec", "spec.md", "--base", base], { cwd: repo, pathDir });
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /only applies to critic code/);
+});
+
 test("critic code without a plan file exits 2", async () => {
   const repo = await repoWithSpec();
   const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir: await stubs() });
