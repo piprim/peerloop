@@ -1,0 +1,106 @@
+import { readFileSync } from "node:fs";
+import { isAbsolute, normalize, resolve } from "node:path";
+import { PeerloopError } from "./types.ts";
+import type { Config } from "./types.ts";
+
+export const DEFAULT_CONFIG: Config = {
+  backend: "auto",
+  maxRounds: 4,
+  timeoutSeconds: 600,
+  manageGitExclude: true,
+  paths: { planSuffix: "-plan.md", workDir: ".peerloop", commitMsgFile: "COMMIT_MSG" },
+  builder: { backend: "auto", provider: "anthropic", model: "", timeoutSeconds: 3600, extraAllowedTools: [] },
+  critic: { backend: "auto", provider: "google", model: "", maxSnapshotFileBytes: 65536 },
+};
+
+export interface ConfigSources {
+  cwd: string;
+  home: string; // user home directory
+  env: Record<string, string | undefined>;
+  flags: { backend?: string; maxRounds?: string }; // raw CLI strings
+}
+
+type Obj = Record<string, unknown>;
+
+const isObject = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// Plain objects merge recursively; arrays and scalars replace. `undefined` means "not set".
+function merge(base: Obj, over: Obj): Obj {
+  const out = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    if (value === undefined) continue;
+    const prev = out[key];
+    out[key] = isObject(prev) && isObject(value) ? merge(prev, value) : value;
+  }
+  return out;
+}
+
+function readConfigFile(path: string): Obj {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new PeerloopError(`cannot load config ${path}: ${(e as Error).message}`, 2);
+  }
+  if (!isObject(parsed)) throw new PeerloopError(`cannot load config ${path}: not a JSON object`, 2);
+  return parsed;
+}
+
+const toNumber = (v: string | undefined) => (v === undefined ? undefined : Number(v));
+
+function validate(c: Config): void {
+  const check = (ok: boolean, key: string, expected: string) => {
+    if (!ok) throw new PeerloopError(`invalid config: ${key} must be ${expected}`, 2);
+  };
+  // `?.` because a file may have replaced a whole section with a scalar or null.
+  const positive: [string, unknown][] = [
+    ["maxRounds", c.maxRounds],
+    ["timeoutSeconds", c.timeoutSeconds],
+    ["builder.timeoutSeconds", c.builder?.timeoutSeconds],
+    ["critic.maxSnapshotFileBytes", c.critic?.maxSnapshotFileBytes],
+  ];
+  for (const [key, v] of positive) check(Number.isInteger(v) && (v as number) > 0, key, "a positive integer");
+  check(["auto", "vendor-cli", "pi"].includes(c.backend), "backend", "auto, vendor-cli or pi");
+  const tools: unknown = c.builder?.extraAllowedTools;
+  check(Array.isArray(tools) && tools.every((t) => typeof t === "string"), "builder.extraAllowedTools", "an array of strings");
+  for (const key of ["planSuffix", "workDir", "commitMsgFile"] as const) {
+    const v: unknown = c.paths?.[key];
+    check(typeof v === "string" && v !== "", `paths.${key}`, "a non-empty string");
+  }
+  // `clean` runs `rm -rf` on these, so each must stay strictly inside cwd.
+  const inside = (p: string) => normalize(p).replace(/\/+$/, "");
+  const escapes = (n: string) => n === "." || n === "" || n === ".." || n.startsWith("../");
+  for (const key of ["workDir", "commitMsgFile"] as const) {
+    const p = c.paths[key];
+    check(!isAbsolute(p) && !escapes(inside(p)), `paths.${key}`, "a relative path inside the project");
+  }
+  for (const key of ["workDir", "commitMsgFile"] as const) {
+    const p = inside(c.paths[key]);
+    check(p !== ".git" && !p.startsWith(".git/"), `paths.${key}`, "outside .git");
+  }
+}
+
+export function loadConfig({ cwd, home, env: rawEnv, flags }: ConfigSources): Config {
+  // An empty variable (`PEERLOOP_MAX_ROUNDS=`) counts as unset.
+  const env = Object.fromEntries(Object.entries(rawEnv).map(([k, v]) => [k, v === "" ? undefined : v]));
+  const layers: Obj[] = [
+    readConfigFile(resolve(cwd, home, ".config/peerloop/config.json")),
+    readConfigFile(resolve(cwd, ".peerloop.json")),
+    {
+      backend: env.PEERLOOP_BACKEND,
+      maxRounds: toNumber(env.PEERLOOP_MAX_ROUNDS),
+      timeoutSeconds: toNumber(env.PEERLOOP_TIMEOUT_SECONDS),
+      builder: { timeoutSeconds: toNumber(env.PEERLOOP_BUILDER_TIMEOUT_SECONDS), model: env.PEERLOOP_BUILDER_MODEL },
+      critic: { model: env.PEERLOOP_CRITIC_MODEL },
+    },
+    { backend: flags.backend, maxRounds: toNumber(flags.maxRounds) },
+  ];
+  const config = layers.reduce(merge, structuredClone(DEFAULT_CONFIG) as unknown as Obj) as unknown as Config;
+  validate(config);
+  return config;
+}
+
+export function planPathFor(specPath: string, config: Config): string {
+  return specPath.replace(/\.md$/, "") + config.paths.planSuffix;
+}

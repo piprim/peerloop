@@ -1,0 +1,5 @@
+{
+  "name": "peerloop",
+  "owner": { "name": "peerloop contributors" },
+  "plugins": [{ "name": "peerloop", "source": "./" }]
+}
