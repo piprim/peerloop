@@ -33,12 +33,10 @@ export async function criticPass(
   const started = Date.now();
   const snapshotPath = i.phase === "code" ? await writeSnapshot(cwd, config, i.base) : undefined;
   const prompt = criticPrompt({ ...i, snapshotPath });
-  // On stdin because Gemini's read_file refuses the git-ignored work dir.
-  const stdin = snapshotPath === undefined ? undefined : await readFile(resolve(cwd, snapshotPath), "utf8");
 
   const guarded = async (p: string) => {
     const before = await treeFingerprint(cwd, config);
-    const output = await critic.review({ phase: i.phase, prompt: p, round: i.round, cwd, signal, stdin });
+    const output = await critic.review({ phase: i.phase, prompt: p, round: i.round, cwd, signal });
     if ((await treeFingerprint(cwd, config)) !== before) throw new PeerloopError("critic modified the working tree", 1);
     return output;
   };

@@ -22,11 +22,11 @@ test("critic prompt names the files for each phase", () => {
   for (const p of [specPath, planPath, snapshotPath]) assert.ok(critic("code").includes(p), p);
 });
 
-test("code critic prompt says the snapshot comes with the message, with the file as fallback", () => {
+test("code critic prompt tells the critic to read the snapshot file", () => {
   const prompt = critic("code");
-  assert.match(prompt, /snapshot content is supplied with this message, ahead of these instructions/i);
-  assert.ok(prompt.includes(snapshotPath));
-  assert.match(prompt, /if you can see neither[\s\S]*VERDICT: CHANGES_REQUIRED/i);
+  assert.ok(prompt.includes(`in the file \`${snapshotPath}\`. Read that file first.`));
+  assert.doesNotMatch(prompt, /supplied with this message/i);
+  assert.match(prompt, /if you cannot read it[\s\S]*VERDICT: CHANGES_REQUIRED/i);
 });
 
 test("critic prompt states the verdict contract", () => {

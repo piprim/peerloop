@@ -20,7 +20,7 @@ const USAGE = `usage:
   peerloop clean [--all]
 
 phases: ${PHASES.join(", ")}
-backends: auto, vendor-cli, pi (critic.backend in the config also accepts agy)
+backends: auto, vendor-cli, pi (critic.backend also accepts agy; the Critic always runs agy)
 
 critic code --base <ref> reviews everything since the branch left <ref>, commits included; it refuses to run on <ref> itself.
 A critic --out path outside the work dir is an untracked file: later code snapshots include it.`;
@@ -104,7 +104,7 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
   if (positionals.length > 1) throw usageError("run takes one spec file");
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend, maxRounds: flags["max-rounds"] });
-  requireVendorClis(config, ["claude", "gemini"]);
+  requireVendorClis(config, ["claude", "agy"]);
   await preflightPaths(cwd, config);
 
   let start: { specPath: string; planPath: string; from: Phase };
@@ -162,7 +162,7 @@ async function critic(cwd: string, positionals: string[], v: Values, signal: Abo
   const flags = v as { spec?: string; plan?: string; round?: string; out?: string; base?: string; backend?: string };
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend });
-  requireVendorClis(config, ["gemini"]);
+  requireVendorClis(config, ["agy"]);
   await preflightPaths(cwd, config);
 
   const [phase, ...rest] = positionals as [Gate | undefined, ...string[]];

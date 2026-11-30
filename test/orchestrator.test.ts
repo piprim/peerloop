@@ -178,31 +178,13 @@ test("criticPass honours outPath", async () => {
 
 test("criticPass writes a snapshot for the code phase", async () => {
   const cwd = await setup(true);
+  await appendFile(join(cwd, "README.md"), "tracked edit\n");
   const critic = fakeCritic([OK]);
   await criticPass({ critic, config, cwd }, { phase: "code", specPath, planPath, round: 1 });
   const snapshot = ".peerloop/context/code-snapshot.md";
-  assert.ok(existsSync(join(cwd, snapshot)));
+  assert.match(await readFile(join(cwd, snapshot), "utf8"), /tracked edit/);
   assert.ok(critic.calls[0].prompt.includes(snapshot));
 });
-
-test("criticPass sends the code snapshot as stdin on the first call and the retry", async () => {
-  const cwd = await setup(true);
-  await appendFile(join(cwd, "README.md"), "tracked edit\n");
-  const critic = fakeCritic([BAD, OK]);
-  await criticPass({ critic, config, cwd }, { phase: "code", specPath, planPath, round: 1 });
-  const snapshot = await readFile(join(cwd, ".peerloop/context/code-snapshot.md"), "utf8");
-  assert.match(snapshot, /tracked edit/);
-  assert.deepEqual(critic.calls.map((c) => c.stdin), [snapshot, snapshot]);
-});
-
-for (const phase of ["spec", "plan"] as const) {
-  test(`criticPass sends no stdin for the ${phase} phase`, async () => {
-    const cwd = await setup(true);
-    const critic = fakeCritic([OK]);
-    await criticPass({ critic, config, cwd }, { phase, specPath, planPath, round: 1 });
-    assert.equal(critic.calls[0].stdin, undefined);
-  });
-}
 
 test("a stale COMMIT_MSG left by an earlier run does not pass as a fresh draft", async () => {
   const cwd = await setup(true);

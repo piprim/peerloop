@@ -1,12 +1,12 @@
 {
   "name": "peerloop",
   "version": "0.1.0",
-  "description": "Adversarial Spec -> Plan -> Code generator-critic loops between Claude and Gemini, stopping before git commit.",
+  "description": "Adversarial Spec -> Plan -> Code generator-critic loops between Claude and Antigravity, stopping before git commit.",
   "license": "MIT",
   "type": "module",
   "keywords": [
     "claude-code",
-    "gemini-cli",
+    "antigravity",
     "code-review",
     "generator-critic",
     "ai-agents",

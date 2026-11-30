@@ -1,5 +1,5 @@
 {
-  description = "Generator-critic loops between Claude and Gemini, stopping before git commit";
+  description = "Generator-critic loops between Claude and Antigravity, stopping before git commit";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

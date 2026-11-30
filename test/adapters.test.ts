@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { onPath, requireVendorClis } from "../src/core/adapters/detect.ts";
-import { ALLOWED_TOOLS, DISALLOWED_TOOLS, MAX_STDOUT_BYTES, agyArgs, claudeArgs, geminiArgs, runCli } from "../src/core/adapters/vendor-cli.ts";
+import { ALLOWED_TOOLS, DISALLOWED_TOOLS, MAX_STDOUT_BYTES, agyArgs, claudeArgs, runCli } from "../src/core/adapters/vendor-cli.ts";
 import { DEFAULT_CONFIG } from "../src/core/config.ts";
 import { PeerloopError } from "../src/core/types.ts";
 
@@ -28,14 +28,6 @@ async function binDir(...names: string[]): Promise<string> {
   }
   return dir;
 }
-
-test("gemini argv without a model", () => {
-  assert.deepEqual(geminiArgs("P", ""), ["--approval-mode=plan", "--skip-trust", "-p", "P"]);
-});
-
-test("gemini argv with a model", () => {
-  assert.deepEqual(geminiArgs("P", "pro"), ["--approval-mode=plan", "--skip-trust", "-m", "pro", "-p", "P"]);
-});
 
 test("agy argv without and with a model", () => {
   assert.deepEqual(agyArgs("P", ""), ["--mode", "plan", "-p", "P"]);
@@ -69,12 +61,12 @@ test("tool lists have the specified entries", () => {
 
 test("prompt with quotes, backticks and newlines stays one argv element", () => {
   const prompt = 'a "b" `c`\n$(d)';
-  assert.equal(geminiArgs(prompt, "").at(-1), prompt);
+  assert.equal(agyArgs(prompt, "").at(-1), prompt);
 });
 
 test("oversized prompt throws", () => {
   const big = "x".repeat(100_001);
-  assert.throws(() => geminiArgs(big, ""), /byte limit/);
+  assert.throws(() => agyArgs(big, ""), /byte limit/);
   assert.throws(() => claudeArgs(big, "", []), /byte limit/);
 });
 
@@ -178,16 +170,6 @@ test("runCli does not hang on stdin", async () => {
   assert.equal(await runCli(node, ["-e", script], opts), "eof\n");
 });
 
-test("runCli delivers stdin to the child", async () => {
-  const script = "let s = ''; process.stdin.setEncoding('utf8').on('data', (c) => (s += c)).on('end', () => process.stdout.write(s.toUpperCase()))";
-  assert.equal(await runCli(node, ["-e", script], { ...opts, stdin: "snap\nshot" }), "SNAP\nSHOT");
-});
-
-test("runCli reports the exit status of a child that exits without reading a large stdin", async () => {
-  const script = "process.stderr.write('gone'); process.exit(4)";
-  await assert.rejects(runCli(node, ["-e", script], { ...opts, stdin: "x".repeat(8 * 1024 * 1024) }), fails(1, /code 4[\s\S]*gone/));
-});
-
 test("onPath finds a binary in a given PATH", async () => {
   const dir = await binDir("foo");
   assert.equal(onPath("foo", { PATH: dir }), true);
@@ -204,37 +186,39 @@ test("onPath ignores non-executable files and directories", async () => {
 
 test("requireVendorClis names the missing binaries", async () => {
   const env = { PATH: await binDir() };
-  assert.throws(() => requireVendorClis(DEFAULT_CONFIG, ["claude", "gemini"], env), fails(2, /claude.*gemini/));
+  assert.throws(() => requireVendorClis(DEFAULT_CONFIG, ["claude", "agy"], env), fails(2, /claude.*agy/));
 });
 
 test("requireVendorClis rejects the pi backend", async () => {
-  const env = { PATH: await binDir("claude", "gemini") };
+  const env = { PATH: await binDir("claude", "agy") };
   assert.throws(() => requireVendorClis({ ...DEFAULT_CONFIG, backend: "pi" }, ["claude"], env), fails(2, /not available yet/));
 });
 
 test("requireVendorClis only checks what is needed", async () => {
-  const env = { PATH: await binDir("gemini") };
-  assert.doesNotThrow(() => requireVendorClis(DEFAULT_CONFIG, ["gemini"], env));
+  const env = { PATH: await binDir("agy") };
+  assert.doesNotThrow(() => requireVendorClis(DEFAULT_CONFIG, ["agy"], env));
 });
 
 test("requireVendorClis rejects builder.backend pi when claude is needed", async () => {
-  const env = { PATH: await binDir("claude", "gemini") };
+  const env = { PATH: await binDir("claude", "agy") };
   const config = { ...DEFAULT_CONFIG, builder: { ...DEFAULT_CONFIG.builder, backend: "pi" } };
-  assert.throws(() => requireVendorClis(config, ["claude", "gemini"], env), fails(2, /not available yet/));
-  assert.doesNotThrow(() => requireVendorClis(config, ["gemini"], env));
+  assert.throws(() => requireVendorClis(config, ["claude", "agy"], env), fails(2, /not available yet/));
+  assert.doesNotThrow(() => requireVendorClis(config, ["agy"], env));
 });
 
-test("requireVendorClis rejects critic.backend pi when gemini is needed", async () => {
-  const env = { PATH: await binDir("claude", "gemini") };
+test("requireVendorClis rejects critic.backend pi when agy is needed", async () => {
+  const env = { PATH: await binDir("claude", "agy") };
   const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend: "pi" } };
-  assert.throws(() => requireVendorClis(config, ["gemini"], env), fails(2, /not available yet/));
+  assert.throws(() => requireVendorClis(config, ["agy"], env), fails(2, /not available yet/));
   assert.doesNotThrow(() => requireVendorClis(config, ["claude"], env));
 });
 
-test("requireVendorClis wants agy instead of gemini when critic.backend is agy", async () => {
-  const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend: "agy" } };
-  const withAgy = { PATH: await binDir("agy") };
-  const withGemini = { PATH: await binDir("gemini") };
-  assert.doesNotThrow(() => requireVendorClis(config, ["gemini"], withAgy));
-  assert.throws(() => requireVendorClis(config, ["claude", "gemini"], withGemini), fails(2, /claude, agy/));
-});
+for (const backend of ["auto", "vendor-cli", "agy"]) {
+  test(`requireVendorClis wants agy, never gemini, with critic.backend ${backend}`, async () => {
+    const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend } };
+    const withAgy = { PATH: await binDir("agy") };
+    const withGemini = { PATH: await binDir("gemini") };
+    assert.doesNotThrow(() => requireVendorClis(config, ["agy"], withAgy));
+    assert.throws(() => requireVendorClis(config, ["agy"], withGemini), fails(2, /agy/));
+  });
+}

@@ -1,11 +1,11 @@
 ---
 name: peerloop
-description: Use after a spec file exists, to take it through spec, plan and code review gates with an independent read-only critic (Gemini or Antigravity), ending with a drafted COMMIT_MSG and no commit.
+description: Use after a spec file exists, to take it through spec, plan and code review gates with an independent read-only critic (Antigravity), ending with a drafted COMMIT_MSG and no commit.
 ---
 
 # Peerloop
 
-You are the Builder. The Critic is another model, run read-only by the `peerloop` CLI. You need a spec file, a git repository with at least one commit, and the Critic's CLI installed and authenticated (`gemini`, or `agy` when the project sets `critic.backend` to `agy`).
+You are the Builder. The Critic is another model, run read-only by the `peerloop` CLI. You need a spec file, a git repository with at least one commit, and the Critic's CLI, `agy` (Antigravity), installed and authenticated.
 
 ## 1. Find the CLI
 

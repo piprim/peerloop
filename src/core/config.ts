@@ -71,7 +71,7 @@ function validate(c: Config): void {
   check(typeof c.manageGitExclude === "boolean", "manageGitExclude", "a boolean");
   check(BACKENDS.includes(c.backend), "backend", "auto, vendor-cli or pi");
   for (const role of ["builder", "critic"] as const) {
-    // `agy` (Antigravity CLI) is a Critic only.
+    // `agy` is kept for existing config files; for the Critic it means the same as `auto`.
     const agy = role === "critic" && c.critic.backend === "agy";
     check(agy || BACKENDS.includes(c[role].backend), `${role}.backend`, role === "critic" ? "auto, vendor-cli, pi or agy" : "auto, vendor-cli or pi");
     for (const key of ["model", "provider"] as const) check(typeof c[role][key] === "string", `${role}.${key}`, "a string");

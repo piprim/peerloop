@@ -2,6 +2,6 @@
   "name": "peerloop",
   "displayName": "Peerloop",
   "version": "0.1.0",
-  "description": "Automated spec, plan and code review loops with Gemini CLI, stopping cleanly at COMMIT_MSG.",
+  "description": "Automated spec, plan and code review loops with the Antigravity CLI, stopping cleanly at COMMIT_MSG.",
   "skills": ["./skills"]
 }

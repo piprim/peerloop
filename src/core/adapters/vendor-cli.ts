@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { ChildProcessByStdio } from "node:child_process";
-import type { Readable, Writable } from "node:stream";
+import type { Readable } from "node:stream";
 import { assertPromptSize } from "../prompts.ts";
 import { PeerloopError } from "../types.ts";
 import type { BuilderAdapter, Config, CriticAdapter } from "../types.ts";
@@ -20,14 +20,8 @@ const KILL_GRACE_MS = 2000;
 // A review or build log beyond this is a runaway child, not output worth keeping in memory.
 export const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
 
-// `--skip-trust`: in an untrusted folder Gemini silently drops plan mode.
-export function geminiArgs(prompt: string, model: string): string[] {
-  assertPromptSize(prompt);
-  return ["--approval-mode=plan", "--skip-trust", ...(model ? ["-m", model] : []), "-p", prompt];
-}
-
-// Checked in one live run: plan mode left the tree alone, and print mode ignores stdin, so agy gets
-// no stdin and relies on the prompt naming the snapshot file.
+// Checked in one live run: plan mode left the tree alone. Print mode ignores stdin, so the prompt
+// names the snapshot file.
 export function agyArgs(prompt: string, model: string): string[] {
   assertPromptSize(prompt);
   return ["--mode", "plan", ...(model ? ["--model", model] : []), "-p", prompt];
@@ -44,9 +38,9 @@ export function claudeArgs(prompt: string, model: string, extraAllowedTools: str
   ];
 }
 
-// Resolves to stdout. `o.stdin`, when given, is written to the child and the pipe closed; otherwise stdin is ignored.
+// Resolves to stdout. The child gets no stdin.
 // Rejects with exit code 130 if `o.signal` aborted, 2 if the binary or `o.cwd` is missing, else 1.
-export function runCli(cmd: string, args: string[], o: { cwd: string; timeoutMs: number; signal?: AbortSignal; stdin?: string }): Promise<string> {
+export function runCli(cmd: string, args: string[], o: { cwd: string; timeoutMs: number; signal?: AbortSignal }): Promise<string> {
   return new Promise((resolve, reject) => {
     if (o.signal?.aborted) return reject(new PeerloopError("interrupted", 130));
     const timeout = AbortSignal.timeout(o.timeoutMs);
@@ -59,11 +53,8 @@ export function runCli(cmd: string, args: string[], o: { cwd: string; timeoutMs:
           ? new PeerloopError(`${cmd} wrote more than ${MAX_STDOUT_BYTES} bytes to stdout`, 1)
           : new PeerloopError(`${cmd} timed out after ${o.timeoutMs / 1000}s`, 1);
 
-    const stdin = o.stdin === undefined ? "ignore" : "pipe";
     // ponytail: only the direct child is signalled; kill the process group if vendor CLIs are seen leaving orphans.
-    const child = spawn(cmd, args, { cwd: o.cwd, shell: false, stdio: [stdin, "pipe", "pipe"], signal }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
-    // A child that exits without reading raises EPIPE here; its exit status is what gets reported.
-    child.stdin?.on("error", () => {}).end(o.stdin);
+    const child = spawn(cmd, args, { cwd: o.cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], signal }) as ChildProcessByStdio<null, Readable, Readable>;
 
     let stdout = "";
     let stdoutBytes = 0;
@@ -113,10 +104,8 @@ export function createVendorAdapters(config: Config): { builder: BuilderAdapter;
       },
     },
     critic: {
-      async review({ prompt, cwd, signal, stdin }) {
-        const agy = config.critic.backend === "agy";
-        const args = (agy ? agyArgs : geminiArgs)(prompt, config.critic.model);
-        return runCli(agy ? "agy" : "gemini", args, { cwd, signal, stdin: agy ? undefined : stdin, timeoutMs: config.timeoutSeconds * 1000 });
+      async review({ prompt, cwd, signal }) {
+        return runCli("agy", agyArgs(prompt, config.critic.model), { cwd, signal, timeoutMs: config.timeoutSeconds * 1000 });
       },
     },
   };

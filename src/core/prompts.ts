@@ -1,7 +1,6 @@
 import type { BuilderTask, Gate } from "./types.ts";
 
 // Prompts name files by path and never inline them; each is passed as one argv element.
-// The code snapshot is the exception: it travels on the critic's stdin, not in the prompt.
 export const MAX_PROMPT_BYTES = 100_000;
 
 export const FORMAT_REMINDER = `
@@ -19,7 +18,7 @@ export function criticPrompt(i: { phase: Gate; specPath: string; planPath: strin
     spec: `Review the specification at \`${i.specPath}\`.`,
     plan: `Review the implementation plan at \`${i.planPath}\` against the specification at \`${i.specPath}\`. Look for missing requirements and drift from the specification.`,
     code: `Review the code changes against the specification at \`${i.specPath}\` and the implementation plan at \`${i.planPath}\`.
-The changes are in a code snapshot (branch, status, diff and untracked files). The snapshot content is supplied with this message, ahead of these instructions. If it is missing, read the snapshot file \`${i.snapshotPath}\`. If you can see neither, say so and end with \`VERDICT: CHANGES_REQUIRED\`. Read any repository file you need for context.`,
+The changes are in a code snapshot (branch, status, diff and untracked files) in the file \`${i.snapshotPath}\`. Read that file first. If you cannot read it, say so and end with \`VERDICT: CHANGES_REQUIRED\`. Read any repository file you need for context.`,
   };
 
   return `You are the Critic in a Builder/Critic review loop. This is review round ${i.round} of the ${i.phase} gate.

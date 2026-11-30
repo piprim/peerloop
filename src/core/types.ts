@@ -30,7 +30,6 @@ export interface CriticInput {
   round: number;
   cwd: string;
   signal?: AbortSignal;
-  stdin?: string; // content the critic receives on standard input
 }
 export interface CriticAdapter {
   review(input: CriticInput): Promise<string>; // resolves to raw stdout

@@ -38,11 +38,11 @@ async function stubBin(dir: string, name: string, script: string): Promise<void>
   await chmod(join(dir, name), 0o755);
 }
 
-// A directory holding stubs for both vendor CLIs, so a real `claude` or `gemini` later on PATH is never reached.
-async function stubs(gemini = APPROVE, claude = CLAUDE): Promise<string> {
+// A directory holding stubs for both vendor CLIs, so a real `claude` or `agy` later on PATH is never reached.
+async function stubs(agy = APPROVE, claude = CLAUDE): Promise<string> {
   const dir = await tempDir("peerloop-bin-");
   await stubBin(dir, "claude", claude);
-  await stubBin(dir, "gemini", gemini);
+  await stubBin(dir, "agy", agy);
   return dir;
 }
 
@@ -93,7 +93,7 @@ test("run completes end to end with stub CLIs", async () => {
   const repo = await repoWithSpec();
   const pathDir = await stubs();
   // These stubs record their argv, so a mis-wired adapter fails this test.
-  await stubBin(pathDir, "gemini", `printf '%s\\n' "$@" > '${pathDir}/gemini.argv'; ${APPROVE}`);
+  await stubBin(pathDir, "agy", `printf '%s\\n' "$@" > '${pathDir}/agy.argv'; ${APPROVE}`);
   await stubBin(pathDir, "claude", `printf '%s\\n' "$@" > '${pathDir}/claude.argv'; ${CLAUDE}`);
   const before = await commitCount(repo);
   const r = await cli(["run", "spec.md"], { cwd: repo, pathDir });
@@ -106,9 +106,9 @@ test("run completes end to end with stub CLIs", async () => {
   const claudeArgv = await readFile(join(pathDir, "claude.argv"), "utf8");
   assert.match(claudeArgv, /^--disallowedTools$/m);
   assert.ok(claudeArgv.includes("Bash(git commit:*)"));
-  const geminiArgv = await readFile(join(pathDir, "gemini.argv"), "utf8");
-  assert.match(geminiArgv, /^--approval-mode=plan$/m);
-  assert.match(geminiArgv, /^--skip-trust$/m);
+  const agyArgv = await readFile(join(pathDir, "agy.argv"), "utf8");
+  assert.match(agyArgv, /^--mode\nplan\n-p\n/);
+  assert.doesNotMatch(agyArgv, /approval-mode/);
 });
 
 test("run escalates with exit 20", async () => {
@@ -128,7 +128,7 @@ test("status reports the escalated gate", async () => {
 
 test("resume continues from the recorded phase", async () => {
   const { repo, pathDir } = await escalated();
-  await stubBin(pathDir, "gemini", APPROVE);
+  await stubBin(pathDir, "agy", APPROVE);
   const r = await cli(["run", "--resume"], { cwd: repo, pathDir });
   assert.equal(r.code, 0, r.stderr);
   assert.ok(existsSync(join(repo, "COMMIT_MSG")));
@@ -204,24 +204,12 @@ test("critic does not write state.json", async () => {
   assert.ok(!existsSync(join(repo, ".peerloop/state.json")));
 });
 
-test("critic code pipes the snapshot with the tracked diff to gemini on stdin", async () => {
+test("critic code names the snapshot file in the prompt and sends no stdin", async () => {
   const repo = await repoWithSpec();
   await writeFile(join(repo, "spec-plan.md"), "plan\n");
+  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { model: "m" } }));
   await writeFile(join(repo, "README.md"), "hello\nTRACKED-EDIT\n");
   const pathDir = await stubs();
-  await stubBin(pathDir, "gemini", `cat > '${pathDir}/gemini.stdin'; ${APPROVE}`);
-  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
-  assert.equal(r.code, 0, r.stderr);
-  const stdin = await readFile(join(pathDir, "gemini.stdin"), "utf8");
-  assert.match(stdin, /^\+TRACKED-EDIT$/m);
-});
-
-test("critic with critic.backend agy runs agy in plan mode, naming the snapshot file and sending no stdin", async () => {
-  const repo = await repoWithSpec();
-  await writeFile(join(repo, "spec-plan.md"), "plan\n");
-  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { backend: "agy", model: "m" } }));
-  await writeFile(join(repo, "README.md"), "hello\nTRACKED-EDIT\n");
-  const pathDir = await stubs("exit 9"); // gemini must not be reached
   await stubBin(pathDir, "agy", `printf '%s\\n' "$@" > '${pathDir}/agy.argv'; cat > '${pathDir}/agy.stdin'; ${APPROVE}`);
   const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
   assert.equal(r.code, 0, r.stderr);
@@ -232,7 +220,7 @@ test("critic with critic.backend agy runs agy in plan mode, naming the snapshot 
   assert.match(await readFile(join(repo, ".peerloop/context/code-snapshot.md"), "utf8"), /^\+TRACKED-EDIT$/m);
 });
 
-// A repo on a feature branch with one commit since `base`, and a gemini stub that records its stdin.
+// A repo on a feature branch with one commit since `base`.
 async function branched(): Promise<{ repo: string; pathDir: string; base: string }> {
   const repo = await repoWithSpec();
   const base = (await git(repo, ["branch", "--show-current"])).trim();
@@ -241,7 +229,6 @@ async function branched(): Promise<{ repo: string; pathDir: string; base: string
   await git(repo, ["commit", "-qam", "edit"]);
   await writeFile(join(repo, "spec-plan.md"), "plan\n");
   const pathDir = await stubs();
-  await stubBin(pathDir, "gemini", `cat > '${pathDir}/gemini.stdin'; ${APPROVE}`);
   return { repo, pathDir, base };
 }
 
@@ -249,7 +236,7 @@ test("critic code --base reviews the commits made since the base", async () => {
   const { repo, pathDir, base } = await branched();
   const r = await cli(["critic", "code", "--spec", "spec.md", "--base", base], { cwd: repo, pathDir });
   assert.equal(r.code, 0, r.stderr);
-  assert.match(await readFile(join(pathDir, "gemini.stdin"), "utf8"), /^\+COMMITTED-EDIT$/m);
+  assert.match(await readFile(join(repo, ".peerloop/context/code-snapshot.md"), "utf8"), /^\+COMMITTED-EDIT$/m);
 });
 
 test("critic code --base refuses to run on the base branch itself", async () => {
@@ -258,7 +245,7 @@ test("critic code --base refuses to run on the base branch itself", async () => 
   const r = await cli(["critic", "code", "--spec", "spec.md", "--base", base], { cwd: repo, pathDir });
   assert.equal(r.code, 2);
   assert.match(r.stderr, /branch other than/);
-  assert.ok(!existsSync(join(pathDir, "gemini.stdin")));
+  assert.ok(!existsSync(join(repo, ".peerloop/context/code-snapshot.md")));
 });
 
 test("critic code --base with an unknown ref exits 2", async () => {
@@ -314,7 +301,7 @@ test("run outside a git repository exits 2", async () => {
   assert.equal(r.code, 2);
 });
 
-test("run with gemini missing exits 2 and names it", async () => {
+test("run with agy missing exits 2 and names it", async () => {
   const repo = await repoWithSpec();
   const pathDir = await tempDir("peerloop-bin-");
   await stubBin(pathDir, "claude", CLAUDE);
@@ -322,7 +309,7 @@ test("run with gemini missing exits 2 and names it", async () => {
   await symlink(await which("sh"), join(pathDir, "sh"));
   const r = await cli(["run", "spec.md"], { cwd: repo, pathDir, hermetic: true });
   assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /gemini/);
+  assert.match(r.stderr, /agy/);
 });
 
 test("critic with a missing spec file exits 2", async () => {
@@ -576,7 +563,7 @@ test("SIGINT during a vendor call exits 130 and records INTERRUPTED", { timeout:
   const pathDir = await stubs();
   const started = join(pathDir, "started");
   // exec: the sleep itself receives SIGTERM from peerloop and exits at once.
-  await stubBin(pathDir, "gemini", `touch '${started}'; exec sleep 30`);
+  await stubBin(pathDir, "agy", `touch '${started}'; exec sleep 30`);
   const r = await cli(["run", "spec.md"], {
     cwd: repo,
     pathDir,
