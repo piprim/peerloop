@@ -116,15 +116,15 @@ Running gemini review (model: , reasoning: fast)...
 4. `--local` left roborev's database untouched (same job count before and after), so the agent hook has nothing to pick up and there is no job to close.
 5. The working tree was unchanged afterwards.
 
-## Still to confirm, as the first task of the plan
+## Checked in plan task 1 (roborev v0.75.0)
 
-- `--type goal --spec --plan` together with `--dirty`, and with `--since <sha>`, under `--local`: the run above used the default review type.
-- That `--since` covers exactly the commits after the fork point.
-- The JSON `verdict` value of a passing review.
-
-If any of these contradicts the design, stop and bring it back before building.
+1. **`--type goal` cannot be used.** It is refused with `--since`, `--branch`, `--dirty`, `--sha` and with commit arguments ("goal review does not support ..."), and with none of them it fails with "goal review requires a tool-disabled schema agent (pi or claude-code)". So a goal review can neither be scoped nor run by `agy`. The command in Part 2 is therefore wrong as written; the replacement is an open decision for the user (see the Decision Log).
+2. The default review type accepts `--since=<fork-point SHA>` under `--local`: with one commit on the branch it announced "Reviewing 1 commits since <sha>", so the fork point itself is excluded.
+3. A passing review prints `"verdict":"pass"` in the JSON line and `**Agent assessment:** Pass` in the Markdown, and exits `0` (default type, `--dirty`, a one-line comment change in a scratch repository).
 
 ## Decision Log
+
+- OPEN, 2026-11-30: `--type goal --spec --plan` is unusable (see above). Part 2 is on hold until the user chooses what replaces it.
 
 - Review of 2026-11-30 (pasted by the user), items 1 to 7: all accepted. Item 1 by taking the roborev pass out of the text-verdict path instead of sanitising its output; item 4 by relying on the exit code being non-zero only for runtime failures, which the real run supports.
 - The same review asked whether `roborev` should be required for `critic spec` and `critic plan` when the option is on: no, see Binaries.
