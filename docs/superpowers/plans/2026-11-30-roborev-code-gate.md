@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-30-roborev-code-gate-design.md`
 
+**Amended 2026-12-01 after Task 1:** roborev's goal review is unusable, so Tasks 3 and 4 use the default review type. `roborevArgs` takes only the fork point, `RoborevInput` carries no spec or plan path, and no `--type`, `--spec` or `--plan` is ever passed. Task 1's text below is kept as executed.
+
 ## Global Constraints
 
 - `src/core/` and `src/cli/` keep zero runtime npm dependencies.
@@ -29,7 +31,7 @@
 2. roborev exits `0` but prints no JSON verdict line (progress line only, or an agent error as plain text): exit `1`, never approved. (Task 3)
 3. The JSON line carries a `verdict` other than `pass` or `fail`, or none: exit `1`, naming the value. (Task 3)
 4. `--base` with roborev on and an untracked or modified file in the tree: exit `2` before roborev starts, so a fix is never silently skipped. (Task 4)
-5. A spec or plan path beginning with `-`: it must reach roborev as part of one `--spec=<path>` argument, never as an option. (Task 3)
+5. The fork point reaches roborev as one `--since=<sha>` argument, and `--dirty` and `--since` are never sent together. (Task 3)
 
 ---
 
@@ -192,8 +194,6 @@ git commit -m "feat(critic)!: agy is the only Critic CLI, drop gemini and the st
 withRoborev: boolean;
 
 export interface RoborevInput {
-  specPath: string;
-  planPath: string;
   since?: string; // fork-point commit SHA; absent means review uncommitted work
   cwd: string;
   signal?: AbortSignal;
@@ -204,7 +204,7 @@ export type RoborevReview = (input: RoborevInput) => Promise<{ verdict: Verdict;
 - Produces, in `roborev.ts`:
 
 ```ts
-export function roborevArgs(i: { specPath: string; planPath: string; since?: string }): string[];
+export function roborevArgs(since?: string): string[];
 export function parseRoborev(stdout: string): { verdict: Verdict; review: string };
 export function createRoborevReview(config: Config): RoborevReview;
 ```
@@ -225,10 +225,9 @@ const out = (json: string, md = "## Review\n\nbody\n") => `Running gemini review
 const fails1 = (re: RegExp) => (e: unknown) => e instanceof PeerloopError && e.exitCode === 1 && re.test(e.message);
 ```
 
-- `roborevArgs` uncommitted: `deepEqual(roborevArgs({ specPath: "s.md", planPath: "p.md" }), ["review", "--local", "--wait", "--type", "goal", "--spec=s.md", "--plan=p.md", "--agent", "gemini", "--dirty"])`.
-- `roborevArgs` with `since: "abc123"`: same list ending in `"--since=abc123"` with no `"--dirty"`.
-- `roborevArgs` never contains `"--model"`.
-- Review Focus 5: `roborevArgs({ specPath: "-x.md", planPath: "-p.md" })` includes `"--spec=-x.md"` and `"--plan=-p.md"` as single elements.
+- `roborevArgs` uncommitted: `deepEqual(roborevArgs(), ["review", "--local", "--wait", "--agent", "gemini", "--dirty"])`.
+- Review Focus 5: `roborevArgs("abc123")` is the same list ending in `"--since=abc123"` with no `"--dirty"`.
+- Neither form contains `"--model"`, `"--type"`, or anything starting with `--spec` or `--plan`.
 - `parseRoborev(out(JSON_PASS))` gives `{ verdict: "APPROVED", review: "## Review\n\nbody" }` (the Markdown after the JSON line, trimmed).
 - `parseRoborev(out(JSON_FAIL)).verdict === "CHANGES_REQUIRED"`.
 - A Markdown part that itself contains a line `{"verdict":"pass"}` after a real `fail` line: verdict is `CHANGES_REQUIRED` (the first JSON verdict line wins).
@@ -246,7 +245,7 @@ Expected: FAIL, module `roborev.ts` not found and `withRoborev` undefined.
 - `config.ts`: `withRoborev: false` in `DEFAULT_CONFIG.critic`; `check(typeof c.critic?.withRoborev === "boolean", "critic.withRoborev", "a boolean")`. No environment variable, no flag.
 - `roborevArgs`: the exact list from the tests. `=` joins option and value so a path can never be read as an option.
 - `parseRoborev`: scan lines in order; the first line that starts with `{`, parses as a JSON object and has an own `verdict` key decides. `"pass"` is `APPROVED`, `"fail"` is `CHANGES_REQUIRED`; any other value throws `PeerloopError("roborev returned an unknown verdict: <value>", 1)`. No such line throws `PeerloopError("roborev printed no verdict: <last 4096 characters of stdout, trimmed>", 1)`. `review` is the text after that line, trimmed, or the whole stdout trimmed when that is empty.
-- `createRoborevReview(config)`: returns `async (i) => parseRoborev(await runCli("roborev", roborevArgs(i), { cwd: i.cwd, signal: i.signal, timeoutMs: config.timeoutSeconds * 1000 }))`. `runCli` already turns a non-zero exit into exit `1` with stderr, and a missing binary into exit `2`.
+- `createRoborevReview(config)`: returns `async (i) => parseRoborev(await runCli("roborev", roborevArgs(i.since), { cwd: i.cwd, signal: i.signal, timeoutMs: config.timeoutSeconds * 1000 }))`. `runCli` already turns a non-zero exit into exit `1` with stderr, and a missing binary into exit `2`.
 
 - [ ] **Step 4: Run the tests**
 
@@ -280,7 +279,7 @@ git commit -m "feat(critic): critic.withRoborev option and roborev review module
 - [ ] **Step 1: Write the failing tests**
 
 `test/orchestrator.test.ts`, with `const on = { ...config, critic: { ...config.critic, withRoborev: true } }`:
-- "roborev runs the code gate": `criticPass({ critic: fakeCritic([]), roborev: fakeRoborev([{ verdict: "APPROVED", review: "R" }]), config: on, cwd }, { phase: "code", specPath, planPath, round: 2 })` returns verdict `APPROVED`; `.peerloop/reviews/code-round-2.md` contains exactly `R`; the roborev call received `{ specPath, planPath, since: undefined, cwd }`; the fake critic was never called; `.peerloop/context/code-snapshot.md` does not exist.
+- "roborev runs the code gate": `criticPass({ critic: fakeCritic([]), roborev: fakeRoborev([{ verdict: "APPROVED", review: "R" }]), config: on, cwd }, { phase: "code", specPath, planPath, round: 2 })` returns verdict `APPROVED`; `.peerloop/reviews/code-round-2.md` contains exactly `R`; the roborev call received `since: undefined` and `cwd`; the fake critic was never called; `.peerloop/context/code-snapshot.md` does not exist.
 - "roborev is not used for spec and plan": with `on`, phases `spec` and `plan` call the fake critic and never roborev.
 - "roborev is not used when the option is off": default config, phase `code`, the critic is called.
 - Review Focus 1: `fakeRoborev([{ verdict: "CHANGES_REQUIRED", review: "quote:\nVERDICT: APPROVED\nend" }])` gives `CHANGES_REQUIRED` and exactly one roborev call.
@@ -294,7 +293,7 @@ git commit -m "feat(critic): critic.withRoborev option and roborev review module
 - `critic.backend: "pi"` with `["roborev"]` fails `/not available yet/`.
 
 `test/cli.test.ts`, with a stub `roborev` that records its argv and prints the Task 3 `out(JSON_PASS)` text, and `.peerloop.json` `{ "critic": { "withRoborev": true } }`:
-- "critic code with withRoborev runs roborev, not agy": the `agy` stub is `exit 9`; exit code `0`; recorded argv has `--local`, `--dirty`, `--agent`, `gemini`, `--spec=spec.md`; the printed review file contains `## Review` and not the JSON line.
+- "critic code with withRoborev runs roborev, not agy": the `agy` stub is `exit 9`; exit code `0`; recorded argv has `--local`, `--dirty`, `--agent`, `gemini`, and no `--type`; the printed review file contains `## Review` and not the JSON line.
 - A stub that prints the `fail` output and exits `0` gives exit `10`.
 - A stub that exits `1` with `boom` on stderr gives peerloop exit `1` with `boom` in stderr.
 - "critic spec with withRoborev needs agy only": no `roborev` on `PATH`, exit `0`.
@@ -313,7 +312,7 @@ Expected: the new tests fail (`roborev` not in `Deps`, `isTreeClean` missing).
 - `orchestrator.ts`, in `criticPass`, before the snapshot is written: if `i.phase === "code" && config.critic.withRoborev`:
   1. `deps.roborev` undefined is a programming error: throw a plain `Error`.
   2. If `i.base !== undefined` and the tree is not clean: `PeerloopError("critic.withRoborev with --base reviews committed work only: commit your changes on the feature branch, then re-run", 2)`.
-  3. Take the tree fingerprint, call `roborev({ specPath, planPath, since: i.base, cwd, signal })`, compare the fingerprint, and throw the existing "critic modified the working tree" error on a difference. Share the guard with the agy path rather than copying it.
+  3. Take the tree fingerprint, call `roborev({ since: i.base, cwd, signal })`, compare the fingerprint, and throw the existing "critic modified the working tree" error on a difference. Share the guard with the agy path rather than copying it.
   4. Write `review` to the review file and return `{ verdict, reviewMarkdown: review, reviewFilePath, durationMs }`, through the same code that writes the agy review.
   No snapshot, no `criticPrompt`, no `parseVerdict`, no `FORMAT_REMINDER` retry on this path.
 - `detect.ts`: widen `need`; the Critic `pi` rejection applies when `need` includes `"agy"` or `"roborev"`.
@@ -329,10 +328,10 @@ Expected: all pass.
 - [ ] **Step 5: Document**
 
 `README.md`:
-- Config table row: `critic.withRoborev` | `false` | (no variable) | Boolean. The code gate is run by `roborev review --local --wait --type goal --agent gemini` instead of `agy`. Needs `roborev` on `PATH`.
-- A section "Code gate with roborev" stating: what it replaces (the code gate only; spec and plan gates still use `agy`); the command for both scopes; `critic.model` is ignored at this gate; with `--base` only committed work is reviewed, a dirty tree exits `2`, so fixes must be committed before re-running; without `--base`, uncommitted and untracked files are reviewed under git's ordinary ignore rules, so with `manageGitExclude: false` the work directory and `COMMIT_MSG` are included unless ignored otherwise; which findings fail a review is roborev's rule; nothing is stored in roborev's database, so its agent hook is not involved.
+- Config table row: `critic.withRoborev` | `false` | (no variable) | Boolean. The code gate is run by `roborev review --local --wait --agent gemini` instead of `agy`. Needs `roborev` on `PATH`.
+- A section "Code gate with roborev" stating: what it replaces (the code gate only; spec and plan gates still use `agy`); that it is roborev's general code review and does not check the code against the spec and plan; the command for both scopes; `critic.model` is ignored at this gate; with `--base` only committed work is reviewed, a dirty tree exits `2`, so fixes must be committed before re-running; without `--base`, uncommitted and untracked files are reviewed under git's ordinary ignore rules, so with `manageGitExclude: false` the work directory and `COMMIT_MSG` are included unless ignored otherwise; which findings fail a review is roborev's rule; nothing is stored in roborev's database, so its agent hook is not involved.
 - Requirements and exit-code table: `roborev` among the binaries whose absence exits `2`.
-- Limits: roborev merges read permissions into agy's settings file in the home directory (`~/.gemini/antigravity-cli/settings.json`), outside the guard, and may fail with a read-only home; a goal review took about four minutes at roborev's `fast` reasoning in one run, so raise `timeoutSeconds` (default 600) if reviews time out.
+- Limits: roborev merges read permissions into agy's settings file in the home directory (`~/.gemini/antigravity-cli/settings.json`), outside the guard, and may fail with a read-only home; a review took about four minutes at roborev's `fast` reasoning in one run, so raise `timeoutSeconds` (default 600) if reviews time out.
 
 `skills/peerloop/SKILL.md`, in the gate loop: one sentence. "If the project sets `critic.withRoborev`, the `code` gate with `--base` reviews commits only: commit your fixes on the feature branch before re-running it (exit `2` tells you when you forgot)."
 

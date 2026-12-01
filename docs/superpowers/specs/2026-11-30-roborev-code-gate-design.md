@@ -12,7 +12,7 @@ Two changes to the Critic side of peerloop:
 ## Goals
 
 - peerloop works out of the box with `claude` and `agy` on `PATH`, with no `critic.backend` setting.
-- `critic.withRoborev: true` makes `peerloop critic code` and the `code` phase of `peerloop run` use roborev, with the same exit codes, review file and guards as today. One difference in scope with `--base`, see Part 2.
+- `critic.withRoborev: true` makes `peerloop critic code` and the `code` phase of `peerloop run` use roborev (a general code review, not a spec/plan check), with the same exit codes, review file and guards as today. One difference in scope with `--base`, see Part 2.
 
 ## Non-goals
 
@@ -58,13 +58,14 @@ For the Gemini CLI: keep it as a selectable legacy backend, or remove it. The us
 **Command.**
 
 ```
-roborev review --local --wait --type goal --spec <spec> --plan <plan> --agent gemini
+roborev review --local --wait --agent gemini
                --since <fork-point SHA>   # when --base was given
                --dirty                    # otherwise
 ```
 
 - `--agent gemini` is roborev's own name for its Gemini agent, which drives the Antigravity CLI when no `gemini` binary exists (checked: `roborev doctor` v0.75.0 lists `gemini` as available with only `agy` on `PATH`, and the run below went through `agy`). It is passed for every accepted `critic.backend` value.
 - `critic.model` is not passed: roborev refuses a model override with Antigravity. The README says the key is ignored at this gate.
+- The review type is roborev's default, a general code review. It does not check the code against the spec and plan: roborev's goal review, which would, cannot be scoped and cannot run with `agy` (see "Checked in plan task 1"). The user accepted this on 2026-12-01.
 - `--local` runs without roborev's daemon, in keeping with peerloop's no-daemon rule.
 - With `--base`, peerloop already resolves the ref to the fork-point commit (`forkPoint` in `src/cli/main.ts`). That SHA is what roborev gets, through `--since` (commits after it, like git's `..`), never the raw ref: a ref cannot be read as an option, and the existing fork-point checks still apply.
 
@@ -118,13 +119,13 @@ Running gemini review (model: , reasoning: fast)...
 
 ## Checked in plan task 1 (roborev v0.75.0)
 
-1. **`--type goal` cannot be used.** It is refused with `--since`, `--branch`, `--dirty`, `--sha` and with commit arguments ("goal review does not support ..."), and with none of them it fails with "goal review requires a tool-disabled schema agent (pi or claude-code)". So a goal review can neither be scoped nor run by `agy`. The command in Part 2 is therefore wrong as written; the replacement is an open decision for the user (see the Decision Log).
+1. **`--type goal` cannot be used.** It is refused with `--since`, `--branch`, `--dirty`, `--sha` and with commit arguments ("goal review does not support ..."), and with none of them it fails with "goal review requires a tool-disabled schema agent (pi or claude-code)". So a goal review can neither be scoped nor run by `agy`. Part 2 uses the default review type instead (see the Decision Log).
 2. The default review type accepts `--since=<fork-point SHA>` under `--local`: with one commit on the branch it announced "Reviewing 1 commits since <sha>", so the fork point itself is excluded.
 3. A passing review prints `"verdict":"pass"` in the JSON line and `**Agent assessment:** Pass` in the Markdown, and exits `0` (default type, `--dirty`, a one-line comment change in a scratch repository).
 
 ## Decision Log
 
-- OPEN, 2026-11-30: `--type goal --spec --plan` is unusable (see above). Part 2 is on hold until the user chooses what replaces it.
+- 2026-12-01: `--type goal --spec --plan` is unusable (see above). The user chose the default review type over a goal review run by `claude-code` and over dropping the roborev gate. Cost: no spec/plan conformance check at the code gate when roborev runs it.
 
 - Review of 2026-11-30 (pasted by the user), items 1 to 7: all accepted. Item 1 by taking the roborev pass out of the text-verdict path instead of sanitising its output; item 4 by relying on the exit code being non-zero only for runtime failures, which the real run supports.
 - The same review asked whether `roborev` should be required for `critic spec` and `critic plan` when the option is on: no, see Binaries.
