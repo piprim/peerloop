@@ -13,7 +13,7 @@ export interface Config {
   manageGitExclude: boolean;
   paths: { planSuffix: string; workDir: string; commitMsgFile: string };
   builder: { backend: string; provider: string; model: string; timeoutSeconds: number; extraAllowedTools: string[] };
-  critic: { backend: string; provider: string; model: string; maxSnapshotFileBytes: number };
+  critic: { backend: string; provider: string; model: string; maxSnapshotFileBytes: number; withRoborev: boolean };
 }
 export interface State {
   specPath: string;
@@ -34,6 +34,13 @@ export interface CriticInput {
 export interface CriticAdapter {
   review(input: CriticInput): Promise<string>; // resolves to raw stdout
 }
+export interface RoborevInput {
+  since?: string; // fork-point commit SHA; absent means review uncommitted work
+  cwd: string;
+  signal?: AbortSignal;
+}
+// Runs the code gate with roborev instead of the Critic CLI.
+export type RoborevReview = (input: RoborevInput) => Promise<{ verdict: Verdict; review: string }>;
 export interface BuilderInput {
   task: BuilderTask;
   prompt: string;

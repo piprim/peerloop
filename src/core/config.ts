@@ -10,7 +10,7 @@ export const DEFAULT_CONFIG: Config = {
   manageGitExclude: true,
   paths: { planSuffix: "-plan.md", workDir: ".peerloop", commitMsgFile: "COMMIT_MSG" },
   builder: { backend: "auto", provider: "anthropic", model: "", timeoutSeconds: 3600, extraAllowedTools: [] },
-  critic: { backend: "auto", provider: "google", model: "", maxSnapshotFileBytes: 65536 },
+  critic: { backend: "auto", provider: "google", model: "", maxSnapshotFileBytes: 65536, withRoborev: false },
 };
 
 export interface ConfigSources {
@@ -69,6 +69,7 @@ function validate(c: Config): void {
   check(c.timeoutSeconds <= MAX_TIMEOUT_SECONDS, "timeoutSeconds", `at most ${MAX_TIMEOUT_SECONDS}`);
   check(c.builder.timeoutSeconds <= MAX_TIMEOUT_SECONDS, "builder.timeoutSeconds", `at most ${MAX_TIMEOUT_SECONDS}`);
   check(typeof c.manageGitExclude === "boolean", "manageGitExclude", "a boolean");
+  check(typeof c.critic?.withRoborev === "boolean", "critic.withRoborev", "a boolean");
   check(BACKENDS.includes(c.backend), "backend", "auto, vendor-cli or pi");
   for (const role of ["builder", "critic"] as const) {
     // `agy` is kept for existing config files; for the Critic it means the same as `auto`.

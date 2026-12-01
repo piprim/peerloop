@@ -199,3 +199,12 @@ test("per-role backends accept auto, vendor-cli and pi", (t) => {
   assert.equal(config.builder.backend, "pi");
   assert.equal(config.critic.backend, "vendor-cli");
 });
+
+test("critic.withRoborev defaults to false and accepts a boolean", (t) => {
+  assert.equal(loadConfig(setup(t)).critic.withRoborev, false);
+  assert.equal(loadConfig(setup(t, { project: { critic: { withRoborev: true } } })).critic.withRoborev, true);
+});
+
+test("critic.withRoborev must be a boolean", (t) => {
+  assert.throws(() => loadConfig(setup(t, { project: { critic: { withRoborev: "yes" } } })), exits2(/critic\.withRoborev/));
+});
