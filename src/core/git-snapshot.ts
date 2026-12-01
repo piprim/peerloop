@@ -106,11 +106,18 @@ async function untrackedSection(cwd: string, path: string, config: Config, budge
   }
 }
 
+// ":/" covers the whole repository; the excludes stay relative to cwd.
+const reviewedPaths = (config: Config) => [":/", `:(exclude)${config.paths.workDir}`, `:(exclude)${config.paths.commitMsgFile}`];
+
+// No uncommitted or untracked change outside the work directory and the commit message file.
+export async function isTreeClean(cwd: string, config: Config): Promise<boolean> {
+  return (await git(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "--", ...reviewedPaths(config)])) === "";
+}
+
 // `base` is the commit the diff starts from: HEAD for uncommitted work only, or an older commit to
 // also cover what a feature branch has committed since.
 export async function buildSnapshot(cwd: string, config: Config, base = "HEAD"): Promise<string> {
-  // ":/" covers the whole repository; the excludes stay relative to cwd.
-  const paths = [":/", `:(exclude)${config.paths.workDir}`, `:(exclude)${config.paths.commitMsgFile}`];
+  const paths = reviewedPaths(config);
   const branch = (await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
   const head = (await git(cwd, ["rev-parse", "--short", "HEAD"])).trim();
   // --no-optional-locks: status must not rewrite the index.

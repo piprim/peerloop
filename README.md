@@ -7,6 +7,7 @@ You write the spec. Claude (the Builder) and Antigravity (`agy`, the Critic, rea
 ## Requirements
 
 - `claude` and `agy` (the Antigravity CLI) on `PATH`, installed and authenticated (`critic` alone needs only `agy`).
+- Optional: [`roborev`](https://www.roborev.io) on `PATH`, when `critic.withRoborev` is set.
 - Node >= 22.19.
 - A git repository with at least one commit, as the working directory.
 
@@ -112,6 +113,7 @@ JSON, later layers winning: `~/.config/peerloop/config.json`, `.peerloop.json` i
 | `builder.extraAllowedTools` | `[]` | | Added to the Builder's `--allowedTools`, e.g. `["Bash(make test:*)"]` |
 | `critic.model` | `""` (CLI default) | `PEERLOOP_CRITIC_MODEL` | String, passed to `agy --model` |
 | `critic.backend` | `"auto"` | `PEERLOOP_CRITIC_BACKEND` | `auto`, `vendor-cli` and `agy` all run the Critic as `agy --mode plan [--model <m>] -p <prompt>`; `agy` is kept for existing config files |
+| `critic.withRoborev` | `false` | | Boolean. The code gate is run by `roborev review --local --wait --agent gemini` instead of `agy` (see [Code gate with roborev](#code-gate-with-roborev)) |
 | `critic.maxSnapshotFileBytes` | `65536` | | Bytes of each untracked file embedded in the code snapshot (all untracked files together are capped at 1 MiB, see Limits) |
 
 Numeric values from environment variables and flags must be plain decimal digits: `1e3`, `0x10` or ` 5 ` exit `2`.
@@ -126,6 +128,23 @@ The only commands peerloop grants the Builder are `git status`, `git diff` and t
 
 Your own and the project's Claude Code settings (allow rules, hooks, default permission mode) apply on top of the tool lists peerloop passes, so the Builder may be able to run more than the list above. Headless `claude -p` applies a repository's `.claude/settings.json` without a trust prompt: run peerloop only in repositories you trust.
 
+## Code gate with roborev
+
+With `{ "critic": { "withRoborev": true } }`, the code gate (`peerloop critic code`, and the `code` phase of `run`) is run by [roborev](https://www.roborev.io) instead of a direct `agy` call. The spec and plan gates still use `agy`.
+
+```
+roborev review --local --wait --agent gemini --dirty               # without --base
+roborev review --local --wait --agent gemini --since=<fork point>  # with --base
+```
+
+- `gemini` is roborev's name for the agent that drives `agy`. `critic.model` is ignored at this gate: roborev refuses a model override with Antigravity.
+- It is roborev's general code review. It does not check the code against the spec and plan, and which findings fail a review is roborev's rule (its own review guidelines, such as a `REVIEW.md`, apply).
+- With `--base`, only committed work is reviewed. Uncommitted or untracked changes outside the work directory and the commit message file exit `2`: commit your fixes on the feature branch, then re-run the gate.
+- Without `--base`, uncommitted and untracked files are reviewed, under git's ordinary ignore rules. With `manageGitExclude: false`, the work directory and `COMMIT_MSG` are part of the review unless you ignore them yourself.
+- `--local` runs without roborev's daemon and stores nothing in its database, so roborev's agent hook does not pick the review up.
+- `critic code` needs `roborev` on `PATH`, `run` needs `claude`, `agy` and `roborev`; `critic spec` and `critic plan` need `agy` only.
+- roborev's exit code is not read as a verdict (a failed review exits `0`). A non-zero exit, or output without a verdict, is a runtime failure (exit `1`).
+
 ## It never commits
 
 No peerloop step runs `git commit`, `git push`, `git reset` or `git clean`. In `run`, the Builder is also started with those four commands disallowed, and a changed `HEAD` after any Builder or Critic call fails the run. That `HEAD` check only detects a changed `HEAD` SHA. It cannot prevent a commit made indirectly (for example by a test script), and it does not see `git stash`, `git checkout -- <file>`, a commit made on another branch, or a push.
@@ -135,6 +154,7 @@ The Critic runs in `agy`'s plan mode, and is told not to leave it, run shell com
 ## Limits
 
 - The `agy` Critic was checked in one live run (spec, plan and code gates); the test suite is offline and uses stubs. `agy -p` ignores stdin, so the Critic has to read the code snapshot from the file named in the prompt (`.peerloop/context/code-snapshot.md`), which is git-ignored.
+- With `critic.withRoborev`, roborev merges read permissions into `agy`'s settings file in your home directory (`~/.gemini/antigravity-cli/settings.json`). That is outside the repository, so the working-tree guard does not see it, and the review may fail where the home directory is read-only. One review took about four minutes at roborev's `fast` reasoning: raise `timeoutSeconds` if reviews time out.
 - Code snapshot: each untracked file embeds at most `critic.maxSnapshotFileBytes`, and all untracked files together at most 1 MiB. Past that cap, files are listed with size and sha256 only, after one notice; the tracked diff is never capped. Whether an untracked file is executable is part of its listing, so `chmod +x` counts as a change.
 - To fingerprint an untracked nested git repository, peerloop runs `git status` and `git diff` inside it, so that repository's own git configuration applies.
 - A vendor CLI that writes more than 10 MiB to stdout is killed, and the call fails with exit `1`.

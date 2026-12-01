@@ -576,3 +576,103 @@ test("SIGINT during a vendor call exits 130 and records INTERRUPTED", { timeout:
   const state = JSON.parse(await readFile(join(repo, ".peerloop", "state.json"), "utf8"));
   assert.equal(state.status, "INTERRUPTED");
 });
+
+// --- roborev at the code gate ---
+
+const ROBOREV_JSON = (verdict: string) => `{"schema_version":3,"summary":"s","verdict":"${verdict}","findings":[]}`;
+const roborevStub = (pathDir: string, verdict: string) =>
+  `printf '%s\\n' "$@" > '${pathDir}/roborev.argv'; printf '%s\\n' 'Running gemini review...' '' '${ROBOREV_JSON(verdict)}' '' '## Review' '' 'body'`;
+
+// A repo with a plan, an uncommitted tracked edit and `critic.withRoborev` set; agy fails if it is ever reached.
+async function roborevRepo(): Promise<{ repo: string; pathDir: string }> {
+  const repo = await repoWithSpec();
+  await writeFile(join(repo, "spec-plan.md"), "plan\n");
+  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { withRoborev: true } }));
+  await writeFile(join(repo, "README.md"), "hello\nTRACKED-EDIT\n");
+  return { repo, pathDir: await stubs("exit 9") };
+}
+
+test("critic code with withRoborev runs roborev, not agy", async () => {
+  const { repo, pathDir } = await roborevRepo();
+  await stubBin(pathDir, "roborev", roborevStub(pathDir, "pass"));
+  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(await readFile(join(pathDir, "roborev.argv"), "utf8"), "review\n--local\n--wait\n--agent\ngemini\n--dirty\n");
+  const review = await readFile(join(repo, r.stdout.trim()), "utf8");
+  assert.equal(review, "## Review\n\nbody");
+});
+
+test("critic code with withRoborev exits 10 on a failed review that exits 0", async () => {
+  const { repo, pathDir } = await roborevRepo();
+  await stubBin(pathDir, "roborev", roborevStub(pathDir, "fail"));
+  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 10, r.stderr);
+});
+
+test("critic code with withRoborev reports a roborev runtime error as exit 1", async () => {
+  const { repo, pathDir } = await roborevRepo();
+  await stubBin(pathDir, "roborev", "echo boom >&2; exit 1");
+  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /boom/);
+});
+
+test("critic spec with withRoborev needs agy only", async () => {
+  const { repo } = await roborevRepo();
+  const pathDir = await tempDir("peerloop-bin-");
+  await stubBin(pathDir, "agy", APPROVE);
+  await symlink(await which("git"), join(pathDir, "git"));
+  await symlink(await which("sh"), join(pathDir, "sh"));
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir, hermetic: true });
+  assert.equal(r.code, 0, r.stderr);
+});
+
+test("critic code with withRoborev and no roborev exits 2 and names it", async () => {
+  const { repo } = await roborevRepo();
+  const pathDir = await tempDir("peerloop-bin-");
+  await stubBin(pathDir, "agy", APPROVE);
+  await symlink(await which("git"), join(pathDir, "git"));
+  await symlink(await which("sh"), join(pathDir, "sh"));
+  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir, hermetic: true });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /roborev/);
+});
+
+test("run with withRoborev requires roborev", async () => {
+  const { repo } = await roborevRepo();
+  const pathDir = await tempDir("peerloop-bin-");
+  await stubBin(pathDir, "agy", APPROVE);
+  await stubBin(pathDir, "claude", CLAUDE);
+  await symlink(await which("git"), join(pathDir, "git"));
+  await symlink(await which("sh"), join(pathDir, "sh"));
+  const r = await cli(["run", "spec.md"], { cwd: repo, pathDir, hermetic: true });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /roborev/);
+});
+
+test("critic code --base with withRoborev passes the fork point as --since", async () => {
+  const { repo, pathDir, base } = await branched();
+  await git(repo, ["add", "spec-plan.md"]);
+  await git(repo, ["commit", "-qm", "plan"]);
+  // The option comes from the user config, so the tree stays clean. `cli` sets HOME to pathDir.
+  await mkdir(join(pathDir, ".config/peerloop"), { recursive: true });
+  await writeFile(join(pathDir, ".config/peerloop/config.json"), JSON.stringify({ critic: { withRoborev: true } }));
+  await stubBin(pathDir, "agy", "exit 9");
+  await stubBin(pathDir, "roborev", roborevStub(pathDir, "pass"));
+  const r = await cli(["critic", "code", "--spec", "spec.md", "--base", base], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  const argv = await readFile(join(pathDir, "roborev.argv"), "utf8");
+  assert.match(argv, /^--since=[0-9a-f]{40}$/m);
+  assert.doesNotMatch(argv, /--dirty/);
+});
+
+test("critic code --base with withRoborev and uncommitted work exits 2 without starting roborev", async () => {
+  const { repo, pathDir, base } = await branched(); // spec-plan.md is untracked
+  await mkdir(join(pathDir, ".config/peerloop"), { recursive: true });
+  await writeFile(join(pathDir, ".config/peerloop/config.json"), JSON.stringify({ critic: { withRoborev: true } }));
+  await stubBin(pathDir, "roborev", roborevStub(pathDir, "pass"));
+  const r = await cli(["critic", "code", "--spec", "spec.md", "--base", base], { cwd: repo, pathDir });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /commit your changes/);
+  assert.ok(!existsSync(join(pathDir, "roborev.argv")));
+});

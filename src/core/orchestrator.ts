@@ -1,15 +1,16 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { headSha, treeFingerprint, writeSnapshot } from "./git-snapshot.ts";
+import { headSha, isTreeClean, treeFingerprint, writeSnapshot } from "./git-snapshot.ts";
 import { FORMAT_REMINDER, builderPrompt, criticPrompt } from "./prompts.ts";
 import { writeState } from "./state-store.ts";
 import { PHASES, PeerloopError } from "./types.ts";
-import type { BuilderAdapter, BuilderTask, Config, CriticAdapter, CriticResult, Gate, Phase, State } from "./types.ts";
+import type { BuilderAdapter, BuilderTask, Config, CriticAdapter, CriticResult, Gate, Phase, RoborevReview, State, Verdict } from "./types.ts";
 import { parseVerdict } from "./verdict.ts";
 
 export interface Deps {
   builder: BuilderAdapter;
   critic: CriticAdapter;
+  roborev?: RoborevReview; // needed when `critic.withRoborev` is set
   config: Config;
   cwd: string;
   signal?: AbortSignal;
@@ -25,35 +26,52 @@ function checkInterrupted(signal?: AbortSignal): void {
 }
 
 export async function criticPass(
-  deps: Pick<Deps, "critic" | "config" | "cwd" | "signal">,
+  deps: Pick<Deps, "critic" | "roborev" | "config" | "cwd" | "signal">,
   i: { phase: Gate; specPath: string; planPath: string; round: number; outPath?: string; base?: string },
 ): Promise<CriticResult> {
-  const { critic, config, cwd, signal } = deps;
+  const { critic, roborev, config, cwd, signal } = deps;
   checkInterrupted(signal);
   const started = Date.now();
+
+  // Any reviewer is held to the same rule: the tree and HEAD it leaves are the ones it found.
+  const guarded = async <T>(review: () => Promise<T>): Promise<T> => {
+    const before = await treeFingerprint(cwd, config);
+    const result = await review();
+    if ((await treeFingerprint(cwd, config)) !== before) throw new PeerloopError("critic modified the working tree", 1);
+    return result;
+  };
+  const finish = async (verdict: Verdict, review: string): Promise<CriticResult> => {
+    const reviewFilePath = i.outPath ?? join(config.paths.workDir, "reviews", `${i.phase}-round-${i.round}.md`);
+    await mkdir(dirname(resolve(cwd, reviewFilePath)), { recursive: true });
+    await writeFile(resolve(cwd, reviewFilePath), review);
+    return { verdict, reviewMarkdown: review, reviewFilePath, durationMs: Date.now() - started };
+  };
+
+  // roborev builds its own prompt and returns its verdict as a value: no snapshot, no verdict line to
+  // parse (its review may quote one), no format retry.
+  if (i.phase === "code" && config.critic.withRoborev) {
+    if (!roborev) throw new Error("criticPass: critic.withRoborev needs a roborev reviewer");
+    // A commit range leaves out uncommitted work, so a fix made after a failed round would go unreviewed.
+    if (i.base !== undefined && !(await isTreeClean(cwd, config))) {
+      throw new PeerloopError("critic.withRoborev with --base reviews committed work only: commit your changes on the feature branch, then re-run", 2);
+    }
+    const { verdict, review } = await guarded(() => roborev({ since: i.base, cwd, signal }));
+    return finish(verdict, review);
+  }
+
   const snapshotPath = i.phase === "code" ? await writeSnapshot(cwd, config, i.base) : undefined;
   const prompt = criticPrompt({ ...i, snapshotPath });
 
-  const guarded = async (p: string) => {
-    const before = await treeFingerprint(cwd, config);
-    const output = await critic.review({ phase: i.phase, prompt: p, round: i.round, cwd, signal });
-    if ((await treeFingerprint(cwd, config)) !== before) throw new PeerloopError("critic modified the working tree", 1);
-    return output;
-  };
+  const ask = (p: string) => guarded(() => critic.review({ phase: i.phase, prompt: p, round: i.round, cwd, signal }));
 
-  let output = await guarded(prompt);
+  let output = await ask(prompt);
   let parsed = parseVerdict(output);
   if (parsed.status === "MALFORMED") {
     checkInterrupted(signal);
-    output = await guarded(prompt + FORMAT_REMINDER);
+    output = await ask(prompt + FORMAT_REMINDER);
     parsed = parseVerdict(output);
   }
-  const verdict = parsed.status === "MALFORMED" ? "CHANGES_REQUIRED" : parsed.status;
-
-  const reviewFilePath = i.outPath ?? join(config.paths.workDir, "reviews", `${i.phase}-round-${i.round}.md`);
-  await mkdir(dirname(resolve(cwd, reviewFilePath)), { recursive: true });
-  await writeFile(resolve(cwd, reviewFilePath), output);
-  return { verdict, reviewMarkdown: output, reviewFilePath, durationMs: Date.now() - started };
+  return finish(parsed.status === "MALFORMED" ? "CHANGES_REQUIRED" : parsed.status, output);
 }
 
 export async function runPipeline(deps: Deps, start: { specPath: string; planPath: string; from: Phase }): Promise<State> {

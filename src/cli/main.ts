@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { requireVendorClis } from "../core/adapters/detect.ts";
+import { createRoborevReview } from "../core/adapters/roborev.ts";
 import { createVendorAdapters } from "../core/adapters/vendor-cli.ts";
 import { loadConfig, planPathFor } from "../core/config.ts";
 import { assertGitRepo, ensureLocalExclude, git } from "../core/git-snapshot.ts";
@@ -104,7 +105,7 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
   if (positionals.length > 1) throw usageError("run takes one spec file");
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend, maxRounds: flags["max-rounds"] });
-  requireVendorClis(config, ["claude", "agy"]);
+  requireVendorClis(config, ["claude", "agy", ...(config.critic.withRoborev ? (["roborev"] as const) : [])]);
   await preflightPaths(cwd, config);
 
   let start: { specPath: string; planPath: string; from: Phase };
@@ -134,7 +135,7 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
   if (PHASES.indexOf(start.from) >= PHASES.indexOf("plan")) requireFile(cwd, "plan", start.planPath);
   await ensureLocalExclude(cwd, config);
 
-  const state = await runPipeline({ ...createVendorAdapters(config), config, cwd, signal, log }, start);
+  const state = await runPipeline({ ...createVendorAdapters(config), roborev: createRoborevReview(config), config, cwd, signal, log }, start);
   if (state.status === "ESCALATED") {
     console.log(`escalated: ${state.phase} gate not approved after ${state.round} round(s); last review: ${state.lastReviewPath}`);
     return 20;
@@ -162,13 +163,14 @@ async function critic(cwd: string, positionals: string[], v: Values, signal: Abo
   const flags = v as { spec?: string; plan?: string; round?: string; out?: string; base?: string; backend?: string };
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend });
-  requireVendorClis(config, ["agy"]);
   await preflightPaths(cwd, config);
 
   const [phase, ...rest] = positionals as [Gate | undefined, ...string[]];
   if (rest.length || (phase !== "spec" && phase !== "plan" && phase !== "code")) {
     throw usageError("critic takes one phase: spec, plan or code");
   }
+  // Only what this pass starts: roborev finds its own agent.
+  requireVendorClis(config, [phase === "code" && config.critic.withRoborev ? "roborev" : "agy"]);
   if (flags.spec === undefined) throw usageError("critic needs --spec <file>");
   requireFile(cwd, "spec", flags.spec);
   const round = flags.round ?? "1";
@@ -181,7 +183,7 @@ async function critic(cwd: string, positionals: string[], v: Values, signal: Abo
 
   const { critic: adapter } = createVendorAdapters(config);
   const result = await criticPass(
-    { critic: adapter, config, cwd, signal },
+    { critic: adapter, roborev: createRoborevReview(config), config, cwd, signal },
     { phase, specPath: flags.spec, planPath, round: Number(round), outPath: flags.out, base },
   );
   console.log(result.reviewFilePath);

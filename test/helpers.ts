@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { git } from "../src/core/git-snapshot.ts";
-import type { BuilderAdapter, BuilderInput, BuilderTask, CriticAdapter, CriticInput } from "../src/core/types.ts";
+import type { BuilderAdapter, BuilderInput, BuilderTask, CriticAdapter, CriticInput, RoborevInput, RoborevReview, Verdict } from "../src/core/types.ts";
 
 export const OK = "fine\nVERDICT: APPROVED";
 export const NO = "bad\nVERDICT: CHANGES_REQUIRED";
@@ -31,6 +31,21 @@ export function fakeCritic(outputs: string[]): CriticAdapter & { calls: CriticIn
       return out;
     },
   };
+}
+
+export function fakeRoborev(
+  results: { verdict: Verdict; review: string }[],
+  extra?: (input: RoborevInput) => Promise<void>,
+): RoborevReview & { calls: RoborevInput[] } {
+  const calls: RoborevInput[] = [];
+  const review: RoborevReview = async (input) => {
+    calls.push(input);
+    const result = results[calls.length - 1];
+    if (result === undefined) throw new Error(`fakeRoborev exhausted after ${results.length} results`);
+    await extra?.(input);
+    return result;
+  };
+  return Object.assign(review, { calls });
 }
 
 export function fakeBuilder(

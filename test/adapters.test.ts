@@ -222,3 +222,16 @@ for (const backend of ["auto", "vendor-cli", "agy"]) {
     assert.throws(() => requireVendorClis(config, ["agy"], withGemini), fails(2, /agy/));
   });
 }
+
+test("requireVendorClis checks roborev when it is needed", async () => {
+  const withRoborev = { PATH: await binDir("roborev") };
+  assert.doesNotThrow(() => requireVendorClis(DEFAULT_CONFIG, ["roborev"], withRoborev));
+  const empty = { PATH: await binDir() };
+  assert.throws(() => requireVendorClis(DEFAULT_CONFIG, ["roborev"], empty), fails(2, /roborev/));
+});
+
+test("requireVendorClis rejects critic.backend pi when roborev is needed", async () => {
+  const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend: "pi" } };
+  const env = { PATH: await binDir("roborev") };
+  assert.throws(() => requireVendorClis(config, ["roborev"], env), fails(2, /not available yet/));
+});

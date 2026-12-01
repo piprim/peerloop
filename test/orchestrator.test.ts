@@ -10,7 +10,7 @@ import { FORMAT_REMINDER } from "../src/core/prompts.ts";
 import { readState } from "../src/core/state-store.ts";
 import { PeerloopError } from "../src/core/types.ts";
 import type { CriticAdapter, Phase } from "../src/core/types.ts";
-import { BAD, NO, OK, fakeBuilder, fakeCritic, makeRepo } from "./helpers.ts";
+import { BAD, NO, OK, fakeBuilder, fakeCritic, fakeRoborev, makeRepo } from "./helpers.ts";
 
 const specPath = "spec.md";
 const planPath = "spec-plan.md";
@@ -252,4 +252,123 @@ test("an existing plan rewritten by write-plan passes", async () => {
   });
   const state = await runPipeline({ builder, critic, config, cwd }, start("plan-gen"));
   assert.equal(state.status, "DONE");
+});
+
+// --- roborev at the code gate ---
+
+const withRoborev = { ...config, critic: { ...config.critic, withRoborev: true } };
+const code = { phase: "code" as const, specPath, planPath, round: 1 };
+
+// A clean feature branch with one commit after `base` (the fork-point SHA).
+async function branchedClean(): Promise<{ cwd: string; base: string }> {
+  const cwd = await setup(true);
+  await git(cwd, ["add", planPath]);
+  await git(cwd, ["commit", "-m", "plan"]);
+  const base = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+  await git(cwd, ["checkout", "-q", "-b", "feat"]);
+  await appendFile(join(cwd, "README.md"), "committed edit\n");
+  await git(cwd, ["commit", "-qam", "edit"]);
+  return { cwd, base };
+}
+
+test("roborev runs the code gate when critic.withRoborev is set", async () => {
+  const cwd = await setup(true);
+  const critic = fakeCritic([]);
+  const roborev = fakeRoborev([{ verdict: "APPROVED", review: "R" }]);
+  const result = await criticPass({ critic, roborev, config: withRoborev, cwd }, { ...code, round: 2 });
+  assert.equal(result.verdict, "APPROVED");
+  assert.equal(result.reviewFilePath, ".peerloop/reviews/code-round-2.md");
+  assert.equal(await readFile(join(cwd, result.reviewFilePath), "utf8"), "R");
+  assert.equal(roborev.calls.length, 1);
+  assert.equal(roborev.calls[0].since, undefined);
+  assert.equal(roborev.calls[0].cwd, cwd);
+  assert.equal(critic.calls.length, 0);
+  assert.ok(!existsSync(join(cwd, ".peerloop/context/code-snapshot.md")));
+});
+
+for (const phase of ["spec", "plan"] as const) {
+  test(`roborev is not used for the ${phase} gate`, async () => {
+    const cwd = await setup(true);
+    const critic = fakeCritic([OK]);
+    const roborev = fakeRoborev([]);
+    await criticPass({ critic, roborev, config: withRoborev, cwd }, { ...code, phase });
+    assert.equal(critic.calls.length, 1);
+    assert.equal(roborev.calls.length, 0);
+  });
+}
+
+test("roborev is not used when critic.withRoborev is off", async () => {
+  const cwd = await setup(true);
+  const critic = fakeCritic([OK]);
+  const roborev = fakeRoborev([]);
+  await criticPass({ critic, roborev, config, cwd }, code);
+  assert.equal(critic.calls.length, 1);
+  assert.equal(roborev.calls.length, 0);
+});
+
+test("a roborev review quoting the other verdict line stays CHANGES_REQUIRED after one call", async () => {
+  const cwd = await setup(true);
+  const roborev = fakeRoborev([{ verdict: "CHANGES_REQUIRED", review: "quote:\nVERDICT: APPROVED\nend" }]);
+  const result = await criticPass({ critic: fakeCritic([]), roborev, config: withRoborev, cwd }, code);
+  assert.equal(result.verdict, "CHANGES_REQUIRED");
+  assert.equal(roborev.calls.length, 1);
+});
+
+test("roborev editing the working tree fails the pass", async () => {
+  const cwd = await setup(true);
+  const roborev = fakeRoborev([{ verdict: "APPROVED", review: "R" }], () => appendFile(join(cwd, "README.md"), "sneaky\n"));
+  await assert.rejects(
+    criticPass({ critic: fakeCritic([]), roborev, config: withRoborev, cwd }, code),
+    (e: unknown) => hasExit(1)(e) && /modified the working tree/.test((e as Error).message),
+  );
+});
+
+test("with a base, roborev gets the fork point as since", async () => {
+  const { cwd, base } = await branchedClean();
+  const roborev = fakeRoborev([{ verdict: "APPROVED", review: "R" }]);
+  await criticPass({ critic: fakeCritic([]), roborev, config: withRoborev, cwd }, { ...code, base });
+  assert.equal(roborev.calls[0].since, base);
+});
+
+for (const [what, dirty] of [
+  ["an untracked file", (cwd: string) => writeFile(join(cwd, "new.ts"), "x\n")],
+  ["a modified tracked file", (cwd: string) => appendFile(join(cwd, "README.md"), "uncommitted\n")],
+] as const) {
+  test(`with a base, roborev refuses ${what} before starting`, async () => {
+    const { cwd, base } = await branchedClean();
+    await dirty(cwd);
+    const roborev = fakeRoborev([]);
+    await assert.rejects(
+      criticPass({ critic: fakeCritic([]), roborev, config: withRoborev, cwd }, { ...code, base }),
+      (e: unknown) => hasExit(2)(e) && /commit your changes/.test((e as Error).message),
+    );
+    assert.equal(roborev.calls.length, 0);
+  });
+}
+
+test("with a base, the work directory and the commit message file do not count as uncommitted", async () => {
+  const { cwd, base } = await branchedClean();
+  await writeFile(join(cwd, "COMMIT_MSG"), "feat: x\n");
+  const roborev = fakeRoborev([{ verdict: "APPROVED", review: "1" }, { verdict: "APPROVED", review: "2" }]);
+  const deps = { critic: fakeCritic([]), roborev, config: withRoborev, cwd };
+  await criticPass(deps, { ...code, base });
+  await criticPass(deps, { ...code, base, round: 2 }); // round 1 left a review under .peerloop/
+  assert.equal(roborev.calls.length, 2);
+});
+
+test("a pass that needs roborev without one is a programming error", async () => {
+  const cwd = await setup(true);
+  await assert.rejects(criticPass({ critic: fakeCritic([]), config: withRoborev, cwd }, code), /roborev/);
+});
+
+test("happy path with roborev at the code gate", async () => {
+  const cwd = await setup();
+  const critic = fakeCritic([OK, OK]);
+  const roborev = fakeRoborev([{ verdict: "CHANGES_REQUIRED", review: "x" }, { verdict: "APPROVED", review: "y" }]);
+  const builder = fakeBuilder(cwd, planPath);
+  const state = await runPipeline({ builder, critic, roborev, config: withRoborev, cwd }, start("spec"));
+  assert.equal(state.status, "DONE");
+  assert.deepEqual(builder.tasks, ["write-plan", "execute-plan", "fix-code", "write-commit-msg"]);
+  assert.deepEqual(critic.calls.map((c) => c.phase), ["spec", "plan"]);
+  assert.equal(roborev.calls.length, 2);
 });

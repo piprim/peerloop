@@ -40,6 +40,8 @@ A critic pass can take more than 10 minutes: run it in the background or with th
 - Exit `10`: changes required. Read the review at the path printed on stdout (by default `.peerloop/reviews/<phase>-round-<n>.md`). Fix the substantive issues. Record each suggestion you reject, with its reason, under `## Decision Log` in the spec (`spec` gate) or the plan (`plan` and `code` gates). Re-run with `--round <n+1>`.
 - Any other exit code: stop and show the human the error.
 
+If the project sets `critic.withRoborev`, the `code` gate with `--base` reviews commits only: commit your fixes on the feature branch before re-running it (exit `2` tells you when you forgot).
+
 ## 4. Between gates
 
 - After `spec` is approved, write the plan. Without another convention, put it next to the spec as `<spec>-plan.md`, where `<spec>` is the spec path without `.md` (`docs/x.md` gives `docs/x-plan.md`).
