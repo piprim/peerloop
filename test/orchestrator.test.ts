@@ -346,6 +346,18 @@ for (const [what, dirty] of [
   });
 }
 
+test("with a base, roborev refuses an untracked file even when git config hides untracked files", async () => {
+  const { cwd, base } = await branchedClean();
+  await git(cwd, ["config", "status.showUntrackedFiles", "no"]);
+  await writeFile(join(cwd, "new.ts"), "x\n");
+  const roborev = fakeRoborev([]);
+  await assert.rejects(
+    criticPass({ critic: fakeCritic([]), roborev, config: withRoborev, cwd }, { ...code, base }),
+    (e: unknown) => hasExit(2)(e) && /commit your changes/.test((e as Error).message),
+  );
+  assert.equal(roborev.calls.length, 0);
+});
+
 test("with a base, the work directory and the commit message file do not count as uncommitted", async () => {
   const { cwd, base } = await branchedClean();
   await writeFile(join(cwd, "COMMIT_MSG"), "feat: x\n");

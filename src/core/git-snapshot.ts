@@ -111,7 +111,8 @@ const reviewedPaths = (config: Config) => [":/", `:(exclude)${config.paths.workD
 
 // No uncommitted or untracked change outside the work directory and the commit message file.
 export async function isTreeClean(cwd: string, config: Config): Promise<boolean> {
-  return (await git(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "--", ...reviewedPaths(config)])) === "";
+  // `--untracked-files=all`: a `status.showUntrackedFiles=no` in the user's git config must not hide new files.
+  return (await git(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--", ...reviewedPaths(config)])) === "";
 }
 
 // `base` is the commit the diff starts from: HEAD for uncommitted work only, or an older commit to

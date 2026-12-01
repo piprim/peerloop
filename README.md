@@ -6,7 +6,7 @@ You write the spec. Claude (the Builder) and Antigravity (`agy`, the Critic, rea
 
 ## Requirements
 
-- `claude` and `agy` (the Antigravity CLI) on `PATH`, installed and authenticated (`critic` alone needs only `agy`).
+- `claude` and `agy` (the Antigravity CLI) on `PATH`, installed and authenticated (`critic` alone needs only `agy`, or only `roborev` for `critic code` with `critic.withRoborev`).
 - Optional: [`roborev`](https://www.roborev.io) on `PATH`, when `critic.withRoborev` is set.
 - Node >= 22.19.
 - A git repository with at least one commit, as the working directory.
@@ -88,7 +88,7 @@ peerloop clean [--all]
 |------|---------|
 | `0` | Success, or approved |
 | `1` | Runtime failure: a vendor CLI failed, timed out or wrote more than 10 MiB to stdout, `HEAD` changed, the Critic changed the working tree, or `write-plan` left an existing plan unchanged |
-| `2` | Usage or config error, missing file, binary or working directory, a configured path that fails the path checks, another live `run` in the project, not a git repository with a commit |
+| `2` | Usage or config error, missing file, binary or working directory, uncommitted work at a roborev code gate with `--base`, a configured path that fails the path checks, another live `run` in the project, not a git repository with a commit |
 | `10` | Changes required (`critic`) |
 | `20` | Escalated: a gate was not approved within `maxRounds` (`run`) |
 | `130` | Interrupted |
@@ -139,7 +139,7 @@ roborev review --local --wait --agent gemini --since=<fork point>  # with --base
 
 - `gemini` is roborev's name for the agent that drives `agy`. `critic.model` is ignored at this gate: roborev refuses a model override with Antigravity.
 - It is roborev's general code review. It does not check the code against the spec and plan, and which findings fail a review is roborev's rule (its own review guidelines, such as a `REVIEW.md`, apply).
-- With `--base`, only committed work is reviewed. Uncommitted or untracked changes outside the work directory and the commit message file exit `2`: commit your fixes on the feature branch, then re-run the gate.
+- With `--base`, only committed work is reviewed. Uncommitted or untracked changes outside the work directory and the commit message file exit `2`: commit your fixes on the feature branch, then re-run the gate. That includes a new `.peerloop.json` (commit it, or set the option in `~/.config/peerloop/config.json`) and a review written with `--out` outside the work directory.
 - Without `--base`, uncommitted and untracked files are reviewed, under git's ordinary ignore rules. With `manageGitExclude: false`, the work directory and `COMMIT_MSG` are part of the review unless you ignore them yourself.
 - `--local` runs without roborev's daemon and stores nothing in its database, so roborev's agent hook does not pick the review up.
 - `critic code` needs `roborev` on `PATH`, `run` needs `claude`, `agy` and `roborev`; `critic spec` and `critic plan` need `agy` only.
