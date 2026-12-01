@@ -122,6 +122,7 @@ Running gemini review (model: , reasoning: fast)...
 1. **`--type goal` cannot be used.** It is refused with `--since`, `--branch`, `--dirty`, `--sha` and with commit arguments ("goal review does not support ..."), and with none of them it fails with "goal review requires a tool-disabled schema agent (pi or claude-code)". So a goal review can neither be scoped nor run by `agy`. Part 2 uses the default review type instead (see the Decision Log).
 2. The default review type accepts `--since=<fork-point SHA>` under `--local`: with one commit on the branch it announced "Reviewing 1 commits since <sha>", so the fork point itself is excluded.
 3. A passing review prints `"verdict":"pass"` in the JSON line and `**Agent assessment:** Pass` in the Markdown, and exits `0` (default type, `--dirty`, a one-line comment change in a scratch repository).
+4. A range of several commits gives one review: `--since=<fork point>` over the six commits of this branch announced "Reviewing 6 commits since <sha>" and printed a single JSON verdict line (`pass`, no findings), exit `0`. So reading the first verdict line cannot approve on one commit's pass while another fails.
 
 ## Decision Log
 
