@@ -82,6 +82,13 @@ peerloop clean [--all]
 - **`status`** shows the state of the last `run` (`critic` does not record state). For a `RUNNING` state it says whether that process is still alive; if it is not, the run is stale (it was killed or crashed) and `run --resume` continues it.
 - **`clean`** removes the reviews and code snapshot. `--all` removes the whole work directory and `COMMIT_MSG`. Neither deletes the spec or plan.
 
+To skip a review you have already done, start after it with `--from`. Nothing checks that the skipped phases were ever approved.
+
+```sh
+peerloop run docs/x.md --from plan-gen                     # spec already reviewed: write the plan, then go on
+peerloop run docs/x.md --plan docs/x-plan.md --from exec   # plan already reviewed: execute it, then go on
+```
+
 `--backend` accepts `auto`, `vendor-cli` or `pi`. The Pi backend is not available yet: `run` and `critic` reject `pi` with exit `2`.
 
 ## Exit codes
