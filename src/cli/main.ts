@@ -21,7 +21,7 @@ const USAGE = `usage:
   peerloop clean [--all]
 
 phases: ${PHASES.join(", ")}
-backends: auto, vendor-cli, pi (critic.backend also accepts agy; the Critic always runs agy)
+backends: auto, vendor-cli, pi (critic.backend also accepts agy; the Critic runs agy, or claude with critic.provider anthropic)
 
 critic code --base <ref> reviews everything since the branch left <ref>, commits included; it refuses to run on <ref> itself.
 A critic --out path outside the work dir is an untracked file: later code snapshots include it.`;
@@ -105,7 +105,7 @@ async function run(cwd: string, positionals: string[], v: Values, signal: AbortS
   if (positionals.length > 1) throw usageError("run takes one spec file");
   await assertGitRepo(cwd);
   const config = configFor(cwd, { backend: flags.backend, maxRounds: flags["max-rounds"] });
-  requireVendorClis(config, ["claude", "agy", ...(config.critic.withRoborev ? (["roborev"] as const) : [])]);
+  requireVendorClis(config, ["builder", "critic", ...(config.critic.withRoborev ? (["roborev"] as const) : [])]);
   await preflightPaths(cwd, config);
 
   let start: { specPath: string; planPath: string; from: Phase };
@@ -169,8 +169,8 @@ async function critic(cwd: string, positionals: string[], v: Values, signal: Abo
   if (rest.length || (phase !== "spec" && phase !== "plan" && phase !== "code")) {
     throw usageError("critic takes one phase: spec, plan or code");
   }
-  // Only what this pass starts: roborev finds its own agent.
-  requireVendorClis(config, [phase === "code" && config.critic.withRoborev ? "roborev" : "agy"]);
+  // Only what this pass starts: roborev starts the Critic's CLI itself.
+  requireVendorClis(config, [phase === "code" && config.critic.withRoborev ? "roborev" : "critic"]);
   if (flags.spec === undefined) throw usageError("critic needs --spec <file>");
   requireFile(cwd, "spec", flags.spec);
   const round = flags.round ?? "1";

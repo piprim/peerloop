@@ -13,7 +13,7 @@ export interface Config {
   manageGitExclude: boolean;
   paths: { planSuffix: string; workDir: string; commitMsgFile: string };
   builder: { backend: string; provider: string; model: string; timeoutSeconds: number; extraAllowedTools: string[] };
-  critic: { backend: string; provider: string; model: string; maxSnapshotFileBytes: number; withRoborev: boolean };
+  critic: { backend: string; provider: string; model: string; maxSnapshotFileBytes: number; withRoborev: boolean; extraAllowedTools: string[]; useTools: boolean; instructions: string };
 }
 export interface State {
   specPath: string;

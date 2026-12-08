@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import { DEFAULT_CONFIG, loadConfig, planPathFor, type ConfigSources } from "../src/core/config.ts";
+import { DEFAULT_CONFIG, MAX_INSTRUCTIONS_BYTES, criticCli, loadConfig, planPathFor, type ConfigSources } from "../src/core/config.ts";
 import { PeerloopError } from "../src/core/types.ts";
 
 function setup(t: TestContext, files: { project?: unknown; global?: unknown } = {}): ConfigSources {
@@ -170,6 +170,13 @@ const badKeyValues: [unknown, RegExp][] = [
   [{ critic: { model: null } }, /critic\.model/],
   [{ builder: { provider: 1 } }, /builder\.provider/],
   [{ critic: { provider: false } }, /critic\.provider/],
+  [{ critic: { provider: "antropic" } }, /critic\.provider/],
+  [{ critic: { useTools: "true" } }, /critic\.useTools/],
+  [{ critic: { instructions: null } }, /critic\.instructions/],
+  [{ critic: { instructions: 1 } }, /critic\.instructions/],
+  [{ critic: { extraAllowedTools: "Skill" } }, /critic\.extraAllowedTools/],
+  [{ critic: { extraAllowedTools: [""] } }, /critic\.extraAllowedTools/],
+  [{ critic: { provider: "anthropic", backend: "agy" } }, /critic\.backend/],
   [{ builder: { backend: "foo" } }, /builder\.backend/],
   [{ critic: { backend: 1 } }, /critic\.backend/],
   [{ timeoutSeconds: 2147484 }, /timeoutSeconds/],
@@ -185,6 +192,46 @@ test("the largest timer-safe timeouts are accepted", (t) => {
   const config = loadConfig(setup(t, { project: { timeoutSeconds: 2147483, builder: { timeoutSeconds: 2147483 } } }));
   assert.equal(config.timeoutSeconds, 2147483);
   assert.equal(config.builder.timeoutSeconds, 2147483);
+});
+
+test("critic.provider accepts anthropic", (t) => {
+  assert.equal(loadConfig(setup(t, { project: { critic: { provider: "anthropic" } } })).critic.provider, "anthropic");
+});
+
+test("the new critic keys default to off", (t) => {
+  const { critic } = loadConfig(setup(t));
+  assert.equal(critic.useTools, false);
+  assert.equal(critic.instructions, "");
+});
+
+test("critic.instructions accepts exactly the byte limit", (t) => {
+  const text = "a".repeat(MAX_INSTRUCTIONS_BYTES);
+  assert.equal(loadConfig(setup(t, { project: { critic: { instructions: text } } })).critic.instructions, text);
+});
+
+test("critic.instructions over the byte limit exits 2", (t) => {
+  const over = (instructions: string) => () => loadConfig(setup(t, { project: { critic: { instructions } } }));
+  assert.throws(over("a".repeat(MAX_INSTRUCTIONS_BYTES + 1)), exits2(/critic\.instructions/));
+  // 16386 bytes, though its .length (8193) is under the limit.
+  assert.throws(over("é".repeat(MAX_INSTRUCTIONS_BYTES / 2 + 1)), exits2(/critic\.instructions/));
+});
+
+test("critic.extraAllowedTools is capped in total bytes", (t) => {
+  const load = (extraAllowedTools: string[]) => () => loadConfig(setup(t, { project: { critic: { extraAllowedTools } } }));
+  // Listed in the prompt as `a`, `b`: two backticks per entry and ", " between entries count.
+  assert.doesNotThrow(load(["a".repeat(MAX_INSTRUCTIONS_BYTES - 2)]));
+  assert.throws(load(["a".repeat(MAX_INSTRUCTIONS_BYTES - 1)]), exits2(/critic\.extraAllowedTools/));
+  assert.throws(load(Array.from({ length: MAX_INSTRUCTIONS_BYTES / 4 }, () => "a")), exits2(/critic\.extraAllowedTools/));
+});
+
+test("the project file replaces the user file's critic.instructions", (t) => {
+  const config = loadConfig(setup(t, { global: { critic: { instructions: "from user" } }, project: { critic: { instructions: "from project" } } }));
+  assert.equal(config.critic.instructions, "from project");
+});
+
+test("criticCli follows critic.provider", () => {
+  assert.equal(criticCli(DEFAULT_CONFIG), "agy");
+  assert.equal(criticCli({ ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, provider: "anthropic" } }), "claude");
 });
 
 test("only critic.backend accepts agy", (t) => {

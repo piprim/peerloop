@@ -384,3 +384,67 @@ test("happy path with roborev at the code gate", async () => {
   assert.deepEqual(critic.calls.map((c) => c.phase), ["spec", "plan"]);
   assert.equal(roborev.calls.length, 2);
 });
+
+// --- tools and instructions in the Critic prompt ---
+
+const cfg = (critic: Partial<typeof DEFAULT_CONFIG.critic>) => ({ ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, ...critic } });
+
+// The prompt of one Critic pass at `phase` under `config`.
+async function promptFor(c: typeof DEFAULT_CONFIG, phase: "spec" | "plan" = "spec"): Promise<string> {
+  const cwd = await setup(true);
+  const critic = fakeCritic([OK]);
+  await criticPass({ critic, config: c, cwd }, { phase, specPath, planPath, round: 1 });
+  return critic.calls[0].prompt;
+}
+
+test("claude critic gets its tool list in the prompt", async () => {
+  assert.match(await promptFor(cfg({ provider: "anthropic", extraAllowedTools: ["Skill"] })), /you may use: `Skill`/);
+});
+
+test("claude critic ignores critic.useTools", async () => {
+  assert.equal(await promptFor(cfg({ provider: "anthropic", useTools: true })), await promptFor(DEFAULT_CONFIG));
+});
+
+test("agy critic gets the installed tools text with critic.useTools", async () => {
+  assert.match(await promptFor(cfg({ useTools: true })), /installed on this machine/);
+});
+
+test("agy critic ignores critic.extraAllowedTools", async () => {
+  assert.equal(await promptFor(cfg({ extraAllowedTools: ["Skill"] })), await promptFor(DEFAULT_CONFIG));
+});
+
+test("instructions reach both critics", async () => {
+  for (const provider of ["google", "anthropic"]) {
+    const prompt = await promptFor(cfg({ provider, instructions: "Check i18n." }));
+    assert.ok(prompt.includes("Additional instructions from the user:\nCheck i18n."), provider);
+  }
+});
+
+test("the format retry keeps the instructions and ends with the reminder", async () => {
+  const cwd = await setup();
+  const critic = fakeCritic([BAD, OK]);
+  await criticPass({ critic, config: cfg({ instructions: "Check i18n." }), cwd }, { phase: "spec", specPath, planPath, round: 1 });
+  assert.equal(critic.calls.length, 2);
+  assert.ok(critic.calls[1].prompt.includes("Check i18n."));
+  assert.ok(critic.calls[1].prompt.endsWith(FORMAT_REMINDER));
+});
+
+const roborevWithOptions = cfg({ withRoborev: true, useTools: true, instructions: "x" });
+
+test("the roborev code gate is unaffected by the prompt options", async () => {
+  const cwd = await setup(true);
+  const critic = fakeCritic([]);
+  const roborev = fakeRoborev([{ verdict: "APPROVED", review: "R" }]);
+  const result = await criticPass({ critic, roborev, config: roborevWithOptions, cwd }, { phase: "code", specPath, planPath, round: 1 });
+  assert.equal(critic.calls.length, 0);
+  assert.equal(result.verdict, "APPROVED");
+  assert.equal(result.reviewMarkdown, "R");
+});
+
+test("with roborev at the code gate, spec and plan still get the prompt options", async () => {
+  for (const phase of ["spec", "plan"] as const) {
+    const prompt = await promptFor(roborevWithOptions, phase);
+    assert.match(prompt, /installed on this machine/, phase);
+    assert.ok(prompt.includes("Additional instructions from the user:\nx"), phase);
+  }
+});

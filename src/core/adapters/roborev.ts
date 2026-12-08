@@ -1,3 +1,4 @@
+import { criticCli } from "../config.ts";
 import { PeerloopError } from "../types.ts";
 import type { Config, RoborevReview, Verdict } from "../types.ts";
 import { runCli } from "./vendor-cli.ts";
@@ -5,10 +6,11 @@ import { runCli } from "./vendor-cli.ts";
 const OUTPUT_TAIL_CHARS = 4096;
 
 // `--local`: no daemon, and nothing stored for roborev's agent hook to pick up.
-// `--agent gemini` is roborev's name for the agent that drives `agy`; without it roborev may use the Builder's model.
+// `--agent`: `gemini` is roborev's name for the agent that drives `agy`, `claude-code` the one that drives `claude`.
+// Without it roborev picks its own agent, whatever `critic.provider` says.
 // `since` is a commit SHA: the review covers the commits after it. Without it, uncommitted work is reviewed.
-export function roborevArgs(since?: string): string[] {
-  return ["review", "--local", "--wait", "--agent", "gemini", since === undefined ? "--dirty" : `--since=${since}`];
+export function roborevArgs(since?: string, agent: "gemini" | "claude-code" = "gemini"): string[] {
+  return ["review", "--local", "--wait", "--agent", agent, since === undefined ? "--dirty" : `--since=${since}`];
 }
 
 // stdout is a progress line, one JSON line carrying the verdict, then the review as Markdown.
@@ -34,5 +36,5 @@ export function parseRoborev(stdout: string): { verdict: Verdict; review: string
 
 export function createRoborevReview(config: Config): RoborevReview {
   return async ({ since, cwd, signal }) =>
-    parseRoborev(await runCli("roborev", roborevArgs(since), { cwd, signal, timeoutMs: config.timeoutSeconds * 1000 }));
+    parseRoborev(await runCli("roborev", roborevArgs(since, criticCli(config) === "claude" ? "claude-code" : "gemini"), { cwd, signal, timeoutMs: config.timeoutSeconds * 1000, requireOutput: true }));
 }

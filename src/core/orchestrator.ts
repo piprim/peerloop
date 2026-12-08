@@ -1,5 +1,6 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { criticCli } from "./config.ts";
 import { headSha, isTreeClean, treeFingerprint, writeSnapshot } from "./git-snapshot.ts";
 import { FORMAT_REMINDER, builderPrompt, criticPrompt } from "./prompts.ts";
 import { writeState } from "./state-store.ts";
@@ -60,7 +61,9 @@ export async function criticPass(
   }
 
   const snapshotPath = i.phase === "code" ? await writeSnapshot(cwd, config, i.base) : undefined;
-  const prompt = criticPrompt({ ...i, snapshotPath });
+  // Each CLI is told about its own tools only: `claude` has an allow-list, `agy` whatever its setup provides.
+  const tools = criticCli(config) === "claude" ? config.critic.extraAllowedTools : config.critic.useTools ? ("installed" as const) : undefined;
+  const prompt = criticPrompt({ ...i, snapshotPath, tools, instructions: config.critic.instructions });
 
   const ask = (p: string) => guarded(() => critic.review({ phase: i.phase, prompt: p, round: i.round, cwd, signal }));
 

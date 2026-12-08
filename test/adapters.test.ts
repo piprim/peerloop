@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { onPath, requireVendorClis } from "../src/core/adapters/detect.ts";
-import { ALLOWED_TOOLS, DISALLOWED_TOOLS, MAX_STDOUT_BYTES, agyArgs, claudeArgs, runCli } from "../src/core/adapters/vendor-cli.ts";
+import { ALLOWED_TOOLS, DISALLOWED_TOOLS, MAX_STDOUT_BYTES, agyArgs, claudeArgs, CRITIC_SETTINGS, claudeCriticArgs, runCli } from "../src/core/adapters/vendor-cli.ts";
 import { DEFAULT_CONFIG } from "../src/core/config.ts";
 import { PeerloopError } from "../src/core/types.ts";
 
@@ -186,31 +186,31 @@ test("onPath ignores non-executable files and directories", async () => {
 
 test("requireVendorClis names the missing binaries", async () => {
   const env = { PATH: await binDir() };
-  assert.throws(() => requireVendorClis(DEFAULT_CONFIG, ["claude", "agy"], env), fails(2, /claude.*agy/));
+  assert.throws(() => requireVendorClis(DEFAULT_CONFIG, ["builder", "critic"], env), fails(2, /claude.*agy/));
 });
 
 test("requireVendorClis rejects the pi backend", async () => {
   const env = { PATH: await binDir("claude", "agy") };
-  assert.throws(() => requireVendorClis({ ...DEFAULT_CONFIG, backend: "pi" }, ["claude"], env), fails(2, /not available yet/));
+  assert.throws(() => requireVendorClis({ ...DEFAULT_CONFIG, backend: "pi" }, ["builder"], env), fails(2, /not available yet/));
 });
 
 test("requireVendorClis only checks what is needed", async () => {
   const env = { PATH: await binDir("agy") };
-  assert.doesNotThrow(() => requireVendorClis(DEFAULT_CONFIG, ["agy"], env));
+  assert.doesNotThrow(() => requireVendorClis(DEFAULT_CONFIG, ["critic"], env));
 });
 
 test("requireVendorClis rejects builder.backend pi when claude is needed", async () => {
   const env = { PATH: await binDir("claude", "agy") };
   const config = { ...DEFAULT_CONFIG, builder: { ...DEFAULT_CONFIG.builder, backend: "pi" } };
-  assert.throws(() => requireVendorClis(config, ["claude", "agy"], env), fails(2, /not available yet/));
-  assert.doesNotThrow(() => requireVendorClis(config, ["agy"], env));
+  assert.throws(() => requireVendorClis(config, ["builder", "critic"], env), fails(2, /not available yet/));
+  assert.doesNotThrow(() => requireVendorClis(config, ["critic"], env));
 });
 
 test("requireVendorClis rejects critic.backend pi when agy is needed", async () => {
   const env = { PATH: await binDir("claude", "agy") };
   const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend: "pi" } };
-  assert.throws(() => requireVendorClis(config, ["agy"], env), fails(2, /not available yet/));
-  assert.doesNotThrow(() => requireVendorClis(config, ["claude"], env));
+  assert.throws(() => requireVendorClis(config, ["critic"], env), fails(2, /not available yet/));
+  assert.doesNotThrow(() => requireVendorClis(config, ["builder"], env));
 });
 
 for (const backend of ["auto", "vendor-cli", "agy"]) {
@@ -218,8 +218,8 @@ for (const backend of ["auto", "vendor-cli", "agy"]) {
     const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend } };
     const withAgy = { PATH: await binDir("agy") };
     const withGemini = { PATH: await binDir("gemini") };
-    assert.doesNotThrow(() => requireVendorClis(config, ["agy"], withAgy));
-    assert.throws(() => requireVendorClis(config, ["agy"], withGemini), fails(2, /agy/));
+    assert.doesNotThrow(() => requireVendorClis(config, ["critic"], withAgy));
+    assert.throws(() => requireVendorClis(config, ["critic"], withGemini), fails(2, /agy/));
   });
 }
 
@@ -234,4 +234,47 @@ test("requireVendorClis rejects critic.backend pi when roborev is needed", async
   const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, backend: "pi" } };
   const env = { PATH: await binDir("roborev") };
   assert.throws(() => requireVendorClis(config, ["roborev"], env), fails(2, /not available yet/));
+});
+
+test("claude critic argv is read-only, without and with a model", () => {
+  assert.deepEqual(claudeCriticArgs("P", ""), ["-p", "P", "--tools", "Read,Glob,Grep", "--strict-mcp-config", "--setting-sources", "", "--settings", CRITIC_SETTINGS]);
+  assert.deepEqual(claudeCriticArgs("P", "m"), ["-p", "P", "--model", "m", "--tools", "Read,Glob,Grep", "--strict-mcp-config", "--setting-sources", "", "--settings", CRITIC_SETTINGS]);
+});
+
+test("requireVendorClis wants claude, not agy, for an anthropic Critic", async () => {
+  const config = { ...DEFAULT_CONFIG, critic: { ...DEFAULT_CONFIG.critic, provider: "anthropic" } };
+  const withClaude = { PATH: await binDir("claude") };
+  const withAgy = { PATH: await binDir("agy") };
+  assert.doesNotThrow(() => requireVendorClis(config, ["builder", "critic"], withClaude));
+  assert.throws(() => requireVendorClis(config, ["builder", "critic"], withAgy), fails(2, /not found on PATH: claude$/));
+});
+
+test("claude critic argv with extra tools loads settings without hooks", () => {
+  const extra = ["Skill", "mcp__codegraph__codegraph_explore", "Bash(codegraph explore:*)", "Bash(graphify query:*)"];
+  assert.deepEqual(claudeCriticArgs("P", "", extra), [
+    "-p", "P",
+    "--tools", "Read,Glob,Grep,Skill,Bash",
+    "--allowedTools", extra.join(","),
+    "--disallowedTools", DISALLOWED_TOOLS.join(","),
+    "--settings", CRITIC_SETTINGS,
+  ]);
+  // An entry with no base name adds nothing to --tools.
+  assert.equal(claudeCriticArgs("P", "", ["(foo)"])[3], "Read,Glob,Grep");
+});
+
+test("the claude Critic's settings keep hooks, memory and instruction files out", () => {
+  const settings = JSON.parse(CRITIC_SETTINGS);
+  assert.equal(settings.disableAllHooks, true);
+  assert.equal(settings.autoMemoryEnabled, false);
+  for (const glob of ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/.claude/rules/**"]) assert.ok(settings.claudeMdExcludes.includes(glob), glob);
+});
+
+test("runCli with requireOutput fails on empty stdout and reports stderr", async () => {
+  const dir = await binDir();
+  await writeFile(join(dir, "quiet"), "#!/bin/sh\necho 'no output produced: permission denied' >&2\nprintf ' \\n'\n", { mode: 0o755 });
+  const run = (requireOutput: boolean) => runCli(join(dir, "quiet"), [], { cwd: dir, timeoutMs: 5000, requireOutput });
+  assert.equal((await run(false)).trim(), "");
+  await assert.rejects(run(true), fails(1, /quiet printed nothing: no output produced: permission denied/));
+  await writeFile(join(dir, "silent"), "#!/bin/sh\n", { mode: 0o755 });
+  await assert.rejects(runCli(join(dir, "silent"), [], { cwd: dir, timeoutMs: 5000, requireOutput: true }), fails(1, /silent printed nothing: no error output either/));
 });

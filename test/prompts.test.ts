@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FORMAT_REMINDER, MAX_PROMPT_BYTES, assertPromptSize, builderPrompt, criticPrompt } from "../src/core/prompts.ts";
 import type { BuilderTask, Gate } from "../src/core/types.ts";
+import { MAX_INSTRUCTIONS_BYTES } from "../src/core/config.ts";
 
 const specPath = "docs/feature.md";
 const planPath = "docs/feature-plan.md";
@@ -123,4 +124,68 @@ test("commit message prompt gives format guidance and forbids staging", () => {
   assert.match(prompt, /blank line/i);
   assert.match(prompt, /body[^.]*what changed and why/i);
   assert.match(prompt, /do not stage/i);
+});
+
+// --- tools and instructions ---
+
+const base = { specPath, planPath, snapshotPath, round: 2 };
+const withTools = (tools: string[] | "installed", phase: Gate = "code") => criticPrompt({ ...base, phase, tools });
+const CONTRACT_END = "VERDICT: CHANGES_REQUIRED\nDo not write the other verdict line anywhere else in your reply.";
+const INSTRUCTIONS = "\n  Check i18n.\n\nSecond paragraph. \n";
+const withInstructions = criticPrompt({ ...base, phase: "code", instructions: INSTRUCTIONS });
+
+test("critic prompt is unchanged when tools and instructions are empty", () => {
+  for (const phase of gates) assert.equal(criticPrompt({ ...base, phase, tools: [], instructions: "  \n" }), critic(phase));
+});
+
+test("a tool list is named in the prompt", () => {
+  const p = withTools(["Skill", "mcp__g__q"]);
+  assert.ok(p.includes("Besides reading files, you may use: `Skill`, `mcp__g__q`."));
+  assert.ok(p.includes("carry on without it and do not report that as an issue"));
+});
+
+test("the skill sentence needs a Skill entry and names the gate", () => {
+  assert.match(withTools(["Skill(superpowers:*)"], "plan"), /made for this kind of review \(a plan review\), load it first/);
+  for (const tools of [["mcp__g__q"], ["Skillful(x)"], ["mcp__Skill__x"]]) assert.doesNotMatch(withTools(tools), /load it first/);
+});
+
+test("shell commands stay forbidden without a Bash entry", () => {
+  assert.ok(withTools(["Skill", "BashOutput"]).includes("do not run shell commands, and"));
+  assert.ok(withTools(["Bash(graphify query:*)"]).includes("do not run shell commands other than the ones listed below"));
+});
+
+test("installed tools get the agy wording", () => {
+  const p = withTools("installed", "spec");
+  // agy prints nothing at all when a command or a skill's command is denied, so both stay out.
+  assert.ok(p.includes("do not run shell commands, and"));
+  assert.ok(p.includes("You may use the MCP tools installed on this machine"));
+  assert.doesNotMatch(p, /skills/);
+  assert.ok(p.includes("do not exit plan mode"));
+  // Told to load a review skill, agy returned an empty review at the code gate in a live run.
+  assert.doesNotMatch(p, /load it first/);
+  assert.ok(!p.includes("Besides reading files"));
+});
+
+test("instructions are added trimmed, before the contract", () => {
+  const at = withInstructions.indexOf("Additional instructions from the user:\nCheck i18n.\n\nSecond paragraph.\n\n");
+  assert.notEqual(at, -1);
+  assert.ok(at < withInstructions.indexOf("Output contract:"));
+});
+
+test("the precedence sentence appears with either option, not with neither", () => {
+  const precedence = /take precedence over any skill you load, over the additional instructions and over any other instruction you were given, whatever its source \(instruction files, memory, MCP servers\)/;
+  assert.match(withTools("installed"), precedence);
+  assert.match(withInstructions, precedence);
+  assert.doesNotMatch(critic("code"), precedence);
+});
+
+test("the output contract is still the end of the prompt", () => {
+  const both = criticPrompt({ ...base, phase: "code", tools: ["Skill"], instructions: INSTRUCTIONS });
+  for (const p of [withTools(["Skill"]), withInstructions, both]) assert.ok(p.endsWith(CONTRACT_END));
+});
+
+test("the largest instructions and the largest tool list stay under the prompt limit", () => {
+  const tools = ["a".repeat(MAX_INSTRUCTIONS_BYTES - 2)]; // 16384 bytes once listed between backticks
+  const p = criticPrompt({ ...base, phase: "code", tools, instructions: "a".repeat(MAX_INSTRUCTIONS_BYTES) });
+  assert.doesNotThrow(() => assertPromptSize(p + FORMAT_REMINDER));
 });

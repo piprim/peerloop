@@ -577,6 +577,95 @@ test("SIGINT during a vendor call exits 130 and records INTERRUPTED", { timeout:
   assert.equal(state.status, "INTERRUPTED");
 });
 
+// --- claude as the Critic ---
+
+// `critic.provider` is `anthropic`; agy fails if it is ever reached.
+async function claudeCriticRepo(extra: object = {}): Promise<{ repo: string; pathDir: string }> {
+  const repo = await repoWithSpec();
+  await writeFile(join(repo, "spec-plan.md"), "plan\n");
+  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { provider: "anthropic", model: "m", ...extra } }));
+  const pathDir = await stubs("exit 9", `printf '%s\\n' "$@" > "$0.argv"; ${APPROVE}`);
+  return { repo, pathDir };
+}
+
+test("critic with critic.provider anthropic runs claude read-only, not agy", async () => {
+  const { repo, pathDir } = await claudeCriticRepo();
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  const argv = await readFile(join(pathDir, "claude.argv"), "utf8");
+  assert.match(argv, /^-p\n/);
+  assert.match(argv, /\n--model\nm\n--tools\nRead,Glob,Grep\n--strict-mcp-config\n--setting-sources\n\n--settings\n\{.*\}\n$/);
+  assert.doesNotMatch(argv, /allowedTools/);
+});
+
+test("critic.extraAllowedTools reaches the claude Critic", async () => {
+  const { repo, pathDir } = await claudeCriticRepo({ extraAllowedTools: ["Skill", "mcp__gitnexus__query"] });
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  const argv = await readFile(join(pathDir, "claude.argv"), "utf8");
+  assert.match(argv, /\n--tools\nRead,Glob,Grep,Skill\n--allowedTools\nSkill,mcp__gitnexus__query\n--disallowedTools\nBash\(git commit:\*\).*\n--settings\n\{"disableAllHooks":true,.*\}\n$/);
+});
+
+test("critic.instructions reaches the claude Critic as written", async () => {
+  const instructions = 'Check "quotes" and `ticks`.\n\nSecond paragraph.';
+  const { repo, pathDir } = await claudeCriticRepo({ extraAllowedTools: ["Skill"], instructions });
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  const argv = await readFile(join(pathDir, "claude.argv"), "utf8");
+  assert.ok(argv.includes(`Additional instructions from the user:\n${instructions}\n\n`));
+  assert.match(argv, /you may use: `Skill`/);
+  // `claudeCriticRepo` sets model "m": the prompt is one argv element, directly followed by the flags.
+  assert.match(argv, /Do not write the other verdict line anywhere else in your reply\.\n--model\nm\n--tools\n/);
+});
+
+test("critic.useTools reaches the agy Critic", async () => {
+  const repo = await repoWithSpec();
+  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { useTools: true } }));
+  const pathDir = await stubs(`printf '%s\\n' "$@" > "$0.argv"; ${APPROVE}`);
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(await readFile(join(pathDir, "agy.argv"), "utf8"), /installed on this machine/);
+});
+
+test("critic.instructions reaches the agy Critic without critic.useTools", async () => {
+  const repo = await repoWithSpec();
+  await writeFile(join(repo, ".peerloop.json"), JSON.stringify({ critic: { instructions: "Check i18n." } }));
+  const pathDir = await stubs(`printf '%s\\n' "$@" > "$0.argv"; ${APPROVE}`);
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  const argv = await readFile(join(pathDir, "agy.argv"), "utf8");
+  assert.ok(argv.includes("Additional instructions from the user:\nCheck i18n."));
+  assert.doesNotMatch(argv, /installed on this machine/);
+});
+
+test("critic with critic.provider anthropic does not need agy", async () => {
+  const { repo } = await claudeCriticRepo();
+  const pathDir = await tempDir("peerloop-bin-");
+  await stubBin(pathDir, "claude", APPROVE);
+  await symlink(await which("git"), join(pathDir, "git"));
+  await symlink(await which("sh"), join(pathDir, "sh"));
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir, hermetic: true });
+  assert.equal(r.code, 0, r.stderr);
+});
+
+test("critic code with withRoborev and critic.provider anthropic asks roborev for claude-code", async () => {
+  const { repo, pathDir } = await claudeCriticRepo({ withRoborev: true });
+  await stubBin(pathDir, "roborev", roborevStub(pathDir, "pass"));
+  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(await readFile(join(pathDir, "roborev.argv"), "utf8"), "review\n--local\n--wait\n--agent\nclaude-code\n--dirty\n");
+});
+
+test("a Critic that prints nothing fails with exit 1 and its stderr, without a retry", async () => {
+  const repo = await repoWithSpec();
+  const pathDir = await stubs(`echo x >> "$0.calls"; echo 'no output produced: permission denied' >&2`);
+  const r = await cli(["critic", "spec", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /agy printed nothing: no output produced: permission denied/);
+  assert.equal(await readFile(join(pathDir, "agy.calls"), "utf8"), "x\n");
+  assert.ok(!existsSync(join(repo, ".peerloop/reviews/spec-round-1.md")));
+});
+
 // --- roborev at the code gate ---
 
 const ROBOREV_JSON = (verdict: string) => `{"schema_version":3,"summary":"s","verdict":"${verdict}","findings":[]}`;
@@ -600,6 +689,14 @@ test("critic code with withRoborev runs roborev, not agy", async () => {
   assert.equal(await readFile(join(pathDir, "roborev.argv"), "utf8"), "review\n--local\n--wait\n--agent\ngemini\n--dirty\n");
   const review = await readFile(join(repo, r.stdout.trim()), "utf8");
   assert.equal(review, "## Review\n\nbody");
+});
+
+test("a roborev that prints nothing fails with exit 1 and its stderr", async () => {
+  const { repo, pathDir } = await roborevRepo();
+  await stubBin(pathDir, "roborev", "echo 'daemon not running' >&2");
+  const r = await cli(["critic", "code", "--spec", "spec.md"], { cwd: repo, pathDir });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /roborev printed nothing: daemon not running/);
 });
 
 test("critic code with withRoborev exits 10 on a failed review that exits 0", async () => {

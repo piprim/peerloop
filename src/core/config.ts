@@ -10,8 +10,14 @@ export const DEFAULT_CONFIG: Config = {
   manageGitExclude: true,
   paths: { planSuffix: "-plan.md", workDir: ".peerloop", commitMsgFile: "COMMIT_MSG" },
   builder: { backend: "auto", provider: "anthropic", model: "", timeoutSeconds: 3600, extraAllowedTools: [] },
-  critic: { backend: "auto", provider: "google", model: "", maxSnapshotFileBytes: 65536, withRoborev: false },
+  critic: { backend: "auto", provider: "google", model: "", maxSnapshotFileBytes: 65536, withRoborev: false, extraAllowedTools: [], useTools: false, instructions: "" },
 };
+
+// Keeps the Critic prompt, with a format reminder appended, far below MAX_PROMPT_BYTES.
+export const MAX_INSTRUCTIONS_BYTES = 16384;
+
+// The CLI that runs the Critic: `claude` when `critic.provider` is `anthropic`, else `agy`.
+export const criticCli = (config: Config): "claude" | "agy" => (config.critic.provider === "anthropic" ? "claude" : "agy");
 
 export interface ConfigSources {
   cwd: string;
@@ -70,6 +76,9 @@ function validate(c: Config): void {
   check(c.builder.timeoutSeconds <= MAX_TIMEOUT_SECONDS, "builder.timeoutSeconds", `at most ${MAX_TIMEOUT_SECONDS}`);
   check(typeof c.manageGitExclude === "boolean", "manageGitExclude", "a boolean");
   check(typeof c.critic?.withRoborev === "boolean", "critic.withRoborev", "a boolean");
+  check(typeof c.critic?.useTools === "boolean", "critic.useTools", "a boolean");
+  const instructions: unknown = c.critic?.instructions;
+  check(typeof instructions === "string" && Buffer.byteLength(instructions) <= MAX_INSTRUCTIONS_BYTES, "critic.instructions", `a string of at most ${MAX_INSTRUCTIONS_BYTES} bytes`);
   check(BACKENDS.includes(c.backend), "backend", "auto, vendor-cli or pi");
   for (const role of ["builder", "critic"] as const) {
     // `agy` is kept for existing config files; for the Critic it means the same as `auto`.
@@ -77,8 +86,15 @@ function validate(c: Config): void {
     check(agy || BACKENDS.includes(c[role].backend), `${role}.backend`, role === "critic" ? "auto, vendor-cli, pi or agy" : "auto, vendor-cli or pi");
     for (const key of ["model", "provider"] as const) check(typeof c[role][key] === "string", `${role}.${key}`, "a string");
   }
-  const tools: unknown = c.builder?.extraAllowedTools;
-  check(Array.isArray(tools) && tools.every((t) => typeof t === "string"), "builder.extraAllowedTools", "an array of strings");
+  check(["google", "anthropic"].includes(c.critic.provider), "critic.provider", "google or anthropic");
+  check(!(c.critic.provider === "anthropic" && c.critic.backend === "agy"), "critic.backend", "other than agy when critic.provider is anthropic");
+  for (const role of ["builder", "critic"] as const) {
+    const tools: unknown = c[role]?.extraAllowedTools;
+    check(Array.isArray(tools) && tools.every((t) => typeof t === "string" && t !== ""), `${role}.extraAllowedTools`, "an array of non-empty strings");
+  }
+  // The Critic's list is written into its prompt, as `a`, `b`: that text is what is capped.
+  const listed = c.critic.extraAllowedTools.map((t) => `\`${t}\``).join(", ");
+  check(Buffer.byteLength(listed) <= MAX_INSTRUCTIONS_BYTES, "critic.extraAllowedTools", `at most ${MAX_INSTRUCTIONS_BYTES} bytes once listed in the Critic prompt`);
   for (const key of ["planSuffix", "workDir", "commitMsgFile"] as const) {
     const v: unknown = c.paths?.[key];
     check(typeof v === "string" && v !== "", `paths.${key}`, "a non-empty string");

@@ -12,6 +12,10 @@ test("roborev argv for uncommitted work", () => {
   assert.deepEqual(roborevArgs(), ["review", "--local", "--wait", "--agent", "gemini", "--dirty"]);
 });
 
+test("roborev argv names the claude-code agent when asked", () => {
+  assert.deepEqual(roborevArgs(undefined, "claude-code"), ["review", "--local", "--wait", "--agent", "claude-code", "--dirty"]);
+});
+
 test("roborev argv with a fork point uses --since and never --dirty", () => {
   assert.deepEqual(roborevArgs("abc123"), ["review", "--local", "--wait", "--agent", "gemini", "--since=abc123"]);
 });
