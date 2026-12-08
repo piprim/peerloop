@@ -1,0 +1,47 @@
+# Publishes the site to GitHub Pages. Written by peerdoc; not active where it is.
+# To switch it on: copy this file to .github/workflows/ at the repository root,
+# then choose "GitHub Actions" as the source in the repository's Pages settings.
+# A Pages site is public on most plans, even when the repository is private.
+name: Functional documentation
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['docs/functional/**', 'docs-site/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    defaults:
+      run:
+        working-directory: docs-site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - id: pages
+        uses: actions/configure-pages@v5
+      - run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      - run: npm run build
+        env:
+          DOCS_URL: ${{ steps.pages.outputs.origin }}
+          DOCS_BASE_URL: ${{ steps.pages.outputs.base_path }}/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs-site/build
+      - id: deploy
+        uses: actions/deploy-pages@v4
