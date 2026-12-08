@@ -1,5 +1,6 @@
 node_modules/
 dist/
 .peerloop/
+.peerdoc/
 COMMIT_MSG
 result
