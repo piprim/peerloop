@@ -5,8 +5,11 @@ What the code cannot tell. Each question comes from a feature sheet and is for t
 ## pipeline / Automated run
 
 - When a run is resumed after an escalation, the gate gets a full new set of rounds. Is that intended, or should the rounds already spent count?
+  - **Answer:** Intended. Resuming is a human's decision to try again, so the rounds already spent do not count (README, `run`).
 - With `--from`, a run can start at a late phase without any check that the earlier gates were ever approved. Is that an accepted shortcut, and for whom?
+  - **Answer:** Accepted. It is for the person starting the run who has already done the skipped review themselves; they answer for it, since nothing checks it (README, `run`).
 - The Builder is allowed to edit the specification written by the human, at all three gates. Is the human expected to re-read the specification before committing?
+  - **Answer:** Yes. The run never commits: every change the Builder makes, to the specification included, is left for the human to review and commit (README, introduction; design specification, summary).
 - An empty plan file passes the plan-writing phase, while an empty commit message is refused. Should an empty plan be refused too?
 - The format of the commit message (72-character subject, blank line, body) is asked of the Builder but not verified. Is that enough?
 

@@ -77,7 +77,7 @@ peerloop status
 peerloop clean [--all]
 ```
 
-- **`run`** drives the whole pipeline with headless `claude` and `agy`. Phases: `spec`, `plan-gen`, `plan`, `exec`, `code`, `commit-msg`. `--from` starts at a later phase; `--resume` restarts the recorded phase of the last run at round 1. The plan path defaults to the spec path with `.md` replaced by `-plan.md`. If the plan file already exists when `plan-gen` starts, the Builder must change it: a byte-identical plan fails the run with exit `1` ("plan file was not updated"). `run` (with or without `--resume`) exits `2` while the state file records a `RUNNING` run whose process is still alive.
+- **`run`** drives the whole pipeline with headless `claude` and `agy`. Phases: `spec`, `plan-gen`, `plan`, `exec`, `code`, `commit-msg`. `--from` starts at a later phase; `--resume` restarts the recorded phase of the last run at round 1. After an escalation the gate therefore gets a full new set of rounds, by design: resuming is a human's decision to try again, so the rounds already spent do not count. The plan path defaults to the spec path with `.md` replaced by `-plan.md`. If the plan file already exists when `plan-gen` starts, the Builder must change it: a byte-identical plan fails the run with exit `1` ("plan file was not updated"). `run` (with or without `--resume`) exits `2` while the state file records a `RUNNING` run whose process is still alive.
 - **`critic`** runs one read-only review pass and prints the path of the review file (default `.peerloop/reviews/<phase>-round-<n>.md`). The `plan` and `code` phases need the plan file to exist. `peerloop-critic` is a shorthand for it. An `--out` path outside the work directory is an untracked file, so later code snapshots include it. By default `critic code` reviews uncommitted changes only. With `--base <ref>` it reviews everything since the current branch left `<ref>`, commits included, and exits `2` when run on `<ref>` itself: committed work must be on its own branch.
 - **`status`** shows the state of the last `run` (`critic` does not record state). For a `RUNNING` state it says whether that process is still alive; if it is not, the run is stale (it was killed or crashed) and `run --resume` continues it.
 - **`clean`** removes the reviews and code snapshot. `--all` removes the whole work directory and `COMMIT_MSG`. Neither deletes the spec or plan.
@@ -87,6 +87,7 @@ To skip a review you have already done, start after it with `--from`. Nothing ch
 ```sh
 peerloop run docs/x.md --from plan-gen                     # spec already reviewed: write the plan, then go on
 peerloop run docs/x.md --plan docs/x-plan.md --from exec   # plan already reviewed: execute it, then go on
+peerloop run docs/x.md --plan docs/plans/x.md --from plan  # plan already written, under another name: review it, then go on
 ```
 
 `--backend` accepts `auto`, `vendor-cli` or `pi`. The Pi backend is not available yet: `run` and `critic` reject `pi` with exit `2`.
